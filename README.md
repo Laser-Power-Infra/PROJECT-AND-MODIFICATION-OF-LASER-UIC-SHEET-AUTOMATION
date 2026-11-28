@@ -52,3 +52,23 @@ Columns are matched by header name, not by letter.
 - `state/gemini_usage.jsonl` holds the tokens used per call.
 - Fields Gemini is not sure about go to REMARKS as `AUTO (WhatsApp) - CHECK: …` and to the log's Check column.
 - Filled by people, or by ERP later: PO/WO/GRN, stock, job dates, closing.
+
+## Approval routing (MD guide sections 6-8) - OFF until `routing.enabled = true`
+Phone numbers are in `secrets/people.json` (not in git): `approver_l1`, `approver_l2`, `md` = `{name, number}`, `alert_numbers` = [].
+
+| Step | What happens |
+|---|---|
+| New job entered | one message per job to L1 (Shambhu da); chiller = MOST URGENT, also to MD at once |
+| Reply on that job message | Approved / Hold / Reject / question -> sheet updated; Approved -> group post "Approved (date) - please proceed with PO: @requester JOB - item" |
+| General "Approved" without quoting a job | nothing approved, MD is told |
+| 12 h no reply | reminder to L1 on the same message |
+| 24 h no reply | same message to L2 (Sanjay ji); first reply wins, the other is told it is closed |
+| After decisions / 19:00 | "approved by" list and daily summary to MD |
+| AWAITING RATE rows | group follow-up tagging the requester every 24 h until Status changes; closed when the rate arrives |
+| AMC <= 5% vs last AMC in sheet / pollution | auto-approved only if `routing.auto_approve = true` |
+| Repeat repair (same machine, 12 months) | L2 asked "repair again or buy new?" |
+| Last purchase rate | from item codes in DETAILS OF JOB (LASER history); UIC compared with LASER rate -> APPROVE / NEGOTIATE |
+| Errors | WhatsApp to `alert_numbers` (max once an hour) |
+
+With `enabled = false` every message is only written to the log as `WOULD SEND`.
+Not possible yet: stock check (Power BI/ERP access), approval pack in Drive (folder + template).

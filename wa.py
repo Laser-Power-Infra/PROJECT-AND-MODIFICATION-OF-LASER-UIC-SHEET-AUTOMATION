@@ -46,6 +46,16 @@ class Evolution:
             page += 1
         return sorted(out, key=lambda x: x["ts"])
 
+    def send(self, to, text, mentioned=None, quoted_id=None, quoted_text=""):
+        """Send a text to a number ("9198...") or group jid. Returns the sent message id."""
+        body = {"number": to, "text": text}
+        if mentioned:
+            body["mentioned"] = [m for m in mentioned if m]
+        if quoted_id:
+            body["quoted"] = {"key": {"id": quoted_id}, "message": {"conversation": quoted_text or "."}}
+        r = self._post("/message/sendText", body)
+        return ((r or {}).get("key") or {}).get("id", "")
+
     def media(self, msg_id):
         """Returns (mime, bytes) or None."""
         try:
@@ -85,4 +95,5 @@ def simplify(m):
         "quoted_text": ((ctx.get("quotedMessage") or {}).get("conversation") or
                         ((ctx.get("quotedMessage") or {}).get("extendedTextMessage") or {}).get("text") or "")[:300],
         "is_media": mtype in MEDIA_TYPES,
+        "from_me": bool(key.get("fromMe")),
     }

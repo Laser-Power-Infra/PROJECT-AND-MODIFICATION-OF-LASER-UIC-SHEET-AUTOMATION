@@ -106,6 +106,9 @@ class Runner:
         self.recent = read_state("recent.json", [])    # [{key,unit,ts,job}]
         self._equip = None
         self._jobidx = None
+        self.dry, self.log = DRY, log
+        from approvals import Router
+        self.router = Router(self)
         t = self.cfg["tabs"]
         if not DRY:
             self.sheet.ensure_tab(t["log"], LOG_HEADER)
@@ -181,24 +184,78 @@ class Runner:
         d = sheet_date(self.rowval(tab, row, "DATE"))
         return bool(d and d < CLOSED_BEFORE)
 
-    def repeat_repair(self, tab, x):
-        """R6: same machine + similar work in the last 12 months -> 'JOB.. dd-Mon-yy' else None."""
-        eq = eq_key(x.get("equipment") or "")
-        if not eq or eq == "LOCATION":
-            return None
+    def history(self, tab, rows_back=3000):
+        """Last N job rows of a tab: (date, equipment key, job no, description words, value, details)."""
         if not hasattr(self, "_hist"):
             self._hist = {}
         if tab not in self._hist:
             hdr = self.sheet.headers(tab)
             end = self.sheet.next_row(tab)
             from gsheet import col_letter
-            rows = self.sheet.get(f"'{tab}'!A{max(2, end - 1500)}:{col_letter(max(hdr.values()))}{end}")
+            rows = self.sheet.get(f"'{tab}'!A{max(2, end - rows_back)}:{col_letter(max(hdr.values()))}{end}")
             g = lambda r, h: (r[hdr[h]] if h in hdr and hdr[h] < len(r) else "")
+
+            def num(s):
+                try:
+                    return float(str(s).replace(",", "").replace("Rs", "").strip() or 0)
+                except ValueError:
+                    return 0.0
             self._hist[tab] = [(sheet_date(g(r, "DATE")), eq_key(g(r, "EQUIPMENT")), g(r, "JOB NO"),
-                                words(g(r, "WORK DESCRIPTION (SHORT)"))) for r in rows]
+                                words(g(r, "WORK DESCRIPTION (SHORT)")), num(g(r, "APPROVED VALUE")),
+                                g(r, "DETAILS OF JOB")) for r in rows]
+        return self._hist[tab]
+
+    def last_rates(self, x, unit):
+        """R9/R10: last purchase rate per item code from the LASER job history (DETAILS lines '... (CODE) - q U @ Rs R').
+        Returns (text for message/remarks, suggestion APPROVE / NEGOTIATE / CHECK RATE or '')."""
+        hist = self.history(self.cfg["tabs"]["LASER"]["project"])
+        notes, sugg = [], []
+        for it in x.get("items") or []:
+            code, rate = (it.get("code") or "").upper().strip(), it.get("rate")
+            if not code or not rate or len(code) < 6:
+                continue
+            for d, _e, job, _w, _v, det in reversed(hist):
+                if code not in det.upper():
+                    continue
+                line = next((ln for ln in det.splitlines() if code in ln.upper()), "")
+                m = re.search(r"@\s*Rs\.?\s*([\d,]+(?:\.\d+)?)", line, re.I)
+                if not m:
+                    continue
+                last = float(m.group(1).replace(",", ""))
+                if not last:
+                    continue
+                if unit == "UIC":
+                    s = "APPROVE" if rate <= last else "NEGOTIATE"
+                else:
+                    s = "NEGOTIATE" if rate > last * 1.10 else ("APPROVE" if rate <= last else "CHECK RATE")
+                sugg.append(s)
+                notes.append(f"{code} last Rs {ai.inr(last)} ({job} {d.strftime('%d-%b-%y') if d else ''})"
+                             + (" LASER REF" if unit == "UIC" else ""))
+                break
+        if not sugg:
+            return "", ""
+        s = "NEGOTIATE" if "NEGOTIATE" in sugg else ("CHECK RATE" if "CHECK RATE" in sugg else "APPROVE")
+        return "; ".join(notes), s
+
+    def last_amc(self, tab, x):
+        """R8: value of the previous AMC for the same work in the last ~15 months."""
+        want = words(x.get("work_description", "")) - {"AMC", "RENEWAL", "REQUIRED"}
+        today = dt.date.today()
+        for d, _e, job, w, v, det in reversed(self.history(tab)):
+            if d and (today - d).days <= 460 and v and ("AMC" in w or "AMC" in det.upper()):
+                w = w - {"AMC", "RENEWAL", "REQUIRED"}
+                if want and len(want & w) / max(1, min(len(want), len(w))) >= 0.5:
+                    return v, job
+        return None, None
+
+    def repeat_repair(self, tab, x):
+        """R6: same machine + similar work in the last 12 months -> 'JOB.. dd-Mon-yy' else None."""
+        eq = eq_key(x.get("equipment") or "")
+        if not eq or eq == "LOCATION":
+            return None
         want = words(x.get("work_description", "")) - words(x.get("equipment", "")) - {"REPAIR", "REPAIRING", "REQUIRED"}
         today = dt.date.today()
-        for d, e, job, w in reversed(self._hist[tab]):
+        for d, e, job, w, _v, _det in reversed(self.history(tab)):
             if d and (today - d).days <= 365 and e == eq:
                 w = w - {"REPAIR", "REPAIRING", "REQUIRED"}
                 if want and len(want & w) / max(1, min(len(want), len(w))) >= 0.5:
@@ -262,6 +319,8 @@ class Runner:
         return done
 
     def handle(self, g, b):
+        if all(m.get("from_me") for m in b):     # our own bot posts (approval / follow-up messages)
+            return
         texts = " ".join(m["text"] for m in b)
         has_media = any(m["is_media"] for m in b)
         approver = b[0]["sender"] in self.cfg["approvers"] or b[0]["phone"] in self.cfg["approvers"]
@@ -347,6 +406,9 @@ class Runner:
             else:
                 self.sheet.write_row(tab, row, vals, header_row=hr, mark=self.mark(g, b))
             self.write_log(g, b, status.upper(), tab, row, summary=x["summary"], check=check)
+            self.router.add_awaiting({"tab": tab, "row": row, "gid": g["gid"], "phone": b[0]["phone"],
+                                      "requester": x.get("name") or b[0]["push"], "item": x.get("work_description") or "",
+                                      "civil": civil_gap, "date": b[0]["date"]})
             self.recent.append({"key": key, "unit": g["unit"], "ts": now, "value": val, "words": sorted(mine), "job": ""})
             return
 
@@ -363,9 +425,22 @@ class Runner:
             flags.append("MOST URGENT (CHILLER) - send to approver + MD now")
         elif prio == "URGENT":
             flags.append("URGENT")
-        if cat in ("AMC", "POLLUTION"):                                                                # R8
-            flags.append("AUTO-APPROVE RULE: AMC <=5% increase / pollution - check last AMC value")
-        rep = self.repeat_repair(tab, x) if cat == "REPAIR" or "REPAIR" in (x.get("approval_type") or "") else None
+        auto = ""                                                                                      # R8
+        if cat == "POLLUTION":
+            auto = "POLLUTION JOB"
+        elif cat == "AMC":
+            prev, pjob = self.last_amc(tab, x)
+            if prev and value and value <= prev * 1.05:
+                auto = f"AMC +{(value / prev - 1) * 100:.1f}% vs {pjob} Rs {ai.inr(prev)}"
+            else:
+                flags.append(f"AMC: last {pjob} Rs {ai.inr(prev)} -> above 5%, normal approval" if prev else
+                             "AMC: last AMC value not found in sheet - normal approval")
+        if auto:
+            flags.append(f"AUTO-APPROVE RULE ({auto})")
+        last_txt, suggestion = self.last_rates(x, g["unit"])                                           # R9 / R10
+        if last_txt:
+            flags.append(f"LAST RATE: {last_txt} -> {suggestion}")
+        rep =self.repeat_repair(tab, x) if cat == "REPAIR" or "REPAIR" in (x.get("approval_type") or "") else None
         if rep:                                                                                        # R6
             flags.append(f"REPEAT REPAIR ({rep}) - ask Sanjay ji: repair or new?")
 
@@ -421,12 +496,31 @@ class Runner:
         self.write_log(g, b, "NEW JOB" + (" - MOST URGENT" if "MOST URGENT" in " ".join(flags) else ""),
                        tab, row, job, value, x["summary"], "; ".join(flags + ([check] if check else [])))
 
+        # ---- approval routing (sends only when routing.enabled) ----
+        self.router.rate_arrived(b[0]["phone"], mine, job, b[0]["date"])                             # R2
+        if not job:
+            return
+        if rep and not auto:                                                                           # R6: ask Sanjay ji
+            name, num = self.router.person("approver_l2")
+            self.router.send(num, f"Repeat repair: {x.get('work_description')} ({x.get('equipment')}) - earlier {rep}. "
+                                  f"New request {job} Rs {ai.inr(value) if value else '-'}. Repair again or buy new?",
+                             what="REPEAT REPAIR ASK")
+        info = {"job": job, "tab": tab, "row": row, "unit": g["unit"], "gid": g["gid"], "group": g["name"],
+                "phone": b[0]["phone"], "requester": x.get("name") or b[0]["push"],
+                "item": f"{x.get('work_description')} - {x.get('equipment') or ''}".strip(" -"),
+                "value": value, "vendor": (x.get("vendor") or "").upper(), "date": b[0]["date"],
+                "prio": "MOST_URGENT" if (prio == "MOST_URGENT" or cat == "CHILLER") else prio,
+                "last": last_txt, "suggestion": suggestion or ("CHECK" if check else "")}
+        if not (auto and self.router.auto_approve(info, auto)):
+            self.router.add_job(info)
+
     # ---------- run ----------
     def run(self):
         ckpt = read_state("checkpoint.json", {})
         start = int(dt.datetime.fromisoformat(self.cfg["start_date"]).timestamp())
         cutoff = time.time() - self.cfg["settle_minutes"] * 60
         for gid, g in self.cfg["groups"].items():
+            g = dict(g, gid=gid)
             since = ckpt.get(gid, start)
             msgs = self.evo.messages(gid, since)
             bundles = bundles_of(msgs, self.cfg["bundle_gap_minutes"])
@@ -444,12 +538,19 @@ class Runner:
                 except Exception as e:
                     log("ERROR", g["name"], b[0]["id"], repr(e))
                     traceback.print_exc()
+                    self.router.alert(f"{g['name']}: {repr(e)[:200]}")
                     break                          # retry this bundle next run
                 if not DRY:
                     ckpt[gid] = b[-1]["ts"]
                     write_state("checkpoint.json", ckpt)
                     write_state("jobs.json", self.jobs)
                     write_state("recent.json", self.recent)
+        try:                                   # approvals: send / replies / reminders / escalation / digests
+            self.router.cycle()
+        except Exception as e:
+            log("ROUTING ERROR", repr(e))
+            traceback.print_exc()
+            self.router.alert(f"routing: {repr(e)[:200]}")
 
 
 def main():

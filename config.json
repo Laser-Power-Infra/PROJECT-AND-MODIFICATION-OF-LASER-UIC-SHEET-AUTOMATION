@@ -116,5 +116,24 @@
     "min_confidence": 0.8,
     "max_value": 1000000,
     "_note": "low AI confidence or value above max_value (not chiller) -> WA REVIEW QUEUE tab, not entered"
+  },
+  "routing": {
+    "_note": "MD guide sections 6-8. enabled=false: nothing is sent, every message is only logged as WOULD SEND. auto_approve=false: AMC<=5% / pollution jobs go the normal way.",
+    "enabled": false,
+    "auto_approve": false,
+    "approver_l1": {
+      "name": "Shambhu da"
+    },
+    "approver_l2": {
+      "name": "Sanjay ji"
+    },
+    "md": {
+      "name": "Deepak sir"
+    },
+    "reminder_hours": 12,
+    "escalate_hours": 24,
+    "awaiting_followup_hours": 24,
+    "daily_summary_time": "19:00",
+    "_people": "phone numbers live in secrets/people.json (not in git): approver_l1/approver_l2/md {name, number[, jid]}, alert_numbers []"
   }
 }
