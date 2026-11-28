@@ -42,6 +42,13 @@ Rules for new_request (sheet style, ALL CAPS):
 - missing: what is needed but absent: "rate", "vendor", "quotation", "photo", "drawing", "qty". Empty if complete.
 - unsure: fields/items you are not sure about (blurry, handwritten, conflicting numbers). Empty if sure.
 - job_no: any JOB23-xxxxx / JOB_U23-xxxxx / JOB_S23-xxxxx mentioned, else "".
+- category: SPARE, CONSUMABLE, MODIFICATION, NEW_PROJECT, CIVIL (building/shed/road/toilet/foundation/painting of building),
+  AMC (annual maintenance contract/renewal), POLLUTION (pollution board/ETP/emission), CHILLER (chiller/TR/cooling tower),
+  REPAIR (repair of machine/part), SERVICE (testing/certification/outside service).
+- CIVIL: if site photo, drawing/sketch or contractor quotation is absent, add "photo" / "drawing" / "quotation" to missing.
+- priority: MOST_URGENT for chiller/TR/cooling tower; URGENT if breakdown/urgent/production stopped; else NORMAL.
+- confidence: 0..1, how sure you are that items, qty, rates and vendor are read correctly (blurry/handwritten -> lower).
+- Messages can be Hinglish, Bengali or English; write all output fields in English.
 - summary: one plain English line (for the log)."""
 
 
@@ -67,6 +74,10 @@ def schema(cfg, unit):
             "less": {"type": "NUMBER", "nullable": True},
             "written_total": {"type": "NUMBER", "nullable": True},
             "vendor": s(), "terms": s(), "name": s(),
+            "category": {"type": "STRING", "enum": ["SPARE", "CONSUMABLE", "MODIFICATION", "NEW_PROJECT", "CIVIL",
+                                                    "AMC", "POLLUTION", "CHILLER", "REPAIR", "SERVICE"]},
+            "priority": {"type": "STRING", "enum": ["MOST_URGENT", "URGENT", "NORMAL"]},
+            "confidence": {"type": "NUMBER"},
             "missing": {"type": "ARRAY", "items": s()},
             "unsure": {"type": "ARRAY", "items": s()},
         },

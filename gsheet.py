@@ -36,10 +36,10 @@ class Sheet:
 
     # ---------- read ----------
     def get(self, rng):
-        return self.api.values().get(spreadsheetId=self.id, range=rng).execute().get("values", [])
+        return self.api.values().get(spreadsheetId=self.id, range=rng).execute(num_retries=6).get("values", [])
 
     def tabs(self):
-        meta = self.api.get(spreadsheetId=self.id, fields="sheets.properties.title").execute()
+        meta = self.api.get(spreadsheetId=self.id, fields="sheets.properties.title").execute(num_retries=6)
         return [s["properties"]["title"] for s in meta["sheets"]]
 
     def headers(self, tab, header_row=1):
@@ -82,7 +82,7 @@ class Sheet:
     # ---------- write ----------
     def sheet_id(self, tab):
         if not hasattr(self, "_sids"):
-            meta = self.api.get(spreadsheetId=self.id, fields="sheets.properties(title,sheetId)").execute()
+            meta = self.api.get(spreadsheetId=self.id, fields="sheets.properties(title,sheetId)").execute(num_retries=6)
             self._sids = {s["properties"]["title"]: s["properties"]["sheetId"] for s in meta["sheets"]}
         return self._sids[tab]
 
@@ -107,7 +107,7 @@ class Sheet:
             data.append({"range": f"'{tab}'!{col_letter(hdr[n])}{row}", "values": [[v]]})
         if data:
             self.api.values().batchUpdate(spreadsheetId=self.id, body={
-                "valueInputOption": "USER_ENTERED", "data": data}).execute()
+                "valueInputOption": "USER_ENTERED", "data": data}).execute(num_retries=6)
         if data and mark:
             sid, c = self.sheet_id(tab), mark["color"].lstrip("#")
             rgb = {k: int(c[i:i + 2], 16) / 255 for k, i in (("red", 0), ("green", 2), ("blue", 4))}
@@ -117,17 +117,17 @@ class Sheet:
                                     "fields": "userEnteredFormat.backgroundColor"}} for col in cols]
             if mark.get("note"):
                 reqs.append({"repeatCell": {"range": rng(min(cols)), "cell": {"note": mark["note"]}, "fields": "note"}})
-            self.api.batchUpdate(spreadsheetId=self.id, body={"requests": reqs}).execute()
+            self.api.batchUpdate(spreadsheetId=self.id, body={"requests": reqs}).execute(num_retries=6)
         return missing
 
     def ensure_tab(self, tab, header):
         if tab in self.tabs():
             return
         self.api.batchUpdate(spreadsheetId=self.id, body={
-            "requests": [{"addSheet": {"properties": {"title": tab}}}]}).execute()
+            "requests": [{"addSheet": {"properties": {"title": tab}}}]}).execute(num_retries=6)
         self.append(tab, [header])
 
     def append(self, tab, rows):
         self.api.values().append(spreadsheetId=self.id, range=f"'{tab}'!A1",
                                  valueInputOption="USER_ENTERED", insertDataOption="INSERT_ROWS",
-                                 body={"values": rows}).execute()
+                                 body={"values": rows}).execute(num_retries=6)

@@ -23,6 +23,23 @@ APPROVAL_DATE_RE = re.compile(r"\((?:[\d/]+/)?(\d{1,2}-[A-Za-z]{3}-\d{2})\)")
 FILLER = set("urgent urgently approval approvals approve aproval pending panding pandig require required requires "
              "need needed please pls plz sir madam maam mam ma'am immediate immediately very kindly is for the of "
              "still waiting ok okay thanks thank you noted reminder".split())
+REVIEW_HEADER = ["Time", "Group", "Requested by", "Target tab", "Why review", "DATE", "EQUIPMENT", "WORK DESCRIPTION (SHORT)",
+                 "APPROVED VALUE", "DETAILS OF JOB", "APPROVAL TYPE", "WORK TYPE", "ACCOUNT POSTING TYPE", "Flags / check",
+                 "Status", "Msg ids"]
+CLOSED_BEFORE = dt.date(2025, 4, 1)          # R5: jobs before Apr-2025 are closed
+DATE_FMTS = ("%d-%b-%y", "%d-%B-%y", "%d-%b-%Y", "%d-%B-%Y", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%Y-%m-%d")
+
+
+def sheet_date(s):
+    s = str(s).strip()
+    for f in DATE_FMTS:
+        try:
+            return dt.datetime.strptime(s, f).date()
+        except ValueError:
+            pass
+    return None
+
+
 LOG_HEADER = ["Time", "Group", "Unit", "Sender", "Action", "Tab", "Row", "Job no", "Value", "Summary", "Check", "Msg ids"]
 
 DRY = "--dry" in sys.argv
@@ -148,6 +165,46 @@ class Runner:
                 return g(r, job_h) or f"row {start + i}"
         return None
 
+    def rowval(self, tab, row, header):
+        """One API read per row (cached for this run) instead of one per cell - Sheets allows 60 reads/min."""
+        if not hasattr(self, "_rows"):
+            self._rows = {}
+        if (tab, row) not in self._rows:
+            r = self.sheet.get(f"'{tab}'!{row}:{row}")
+            self._rows[(tab, row)] = r[0] if r else []
+        hdr, r = self.sheet.headers(tab), self._rows[(tab, row)]
+        i = hdr.get(norm(header))
+        return r[i] if i is not None and i < len(r) else ""
+
+    def job_is_closed(self, tab, row):
+        """R5: job dated before 01-Apr-2025."""
+        d = sheet_date(self.rowval(tab, row, "DATE"))
+        return bool(d and d < CLOSED_BEFORE)
+
+    def repeat_repair(self, tab, x):
+        """R6: same machine + similar work in the last 12 months -> 'JOB.. dd-Mon-yy' else None."""
+        eq = eq_key(x.get("equipment") or "")
+        if not eq or eq == "LOCATION":
+            return None
+        if not hasattr(self, "_hist"):
+            self._hist = {}
+        if tab not in self._hist:
+            hdr = self.sheet.headers(tab)
+            end = self.sheet.next_row(tab)
+            from gsheet import col_letter
+            rows = self.sheet.get(f"'{tab}'!A{max(2, end - 1500)}:{col_letter(max(hdr.values()))}{end}")
+            g = lambda r, h: (r[hdr[h]] if h in hdr and hdr[h] < len(r) else "")
+            self._hist[tab] = [(sheet_date(g(r, "DATE")), eq_key(g(r, "EQUIPMENT")), g(r, "JOB NO"),
+                                words(g(r, "WORK DESCRIPTION (SHORT)"))) for r in rows]
+        want = words(x.get("work_description", "")) - words(x.get("equipment", "")) - {"REPAIR", "REPAIRING", "REQUIRED"}
+        today = dt.date.today()
+        for d, e, job, w in reversed(self._hist[tab]):
+            if d and (today - d).days <= 365 and e == eq:
+                w = w - {"REPAIR", "REPAIRING", "REQUIRED"}
+                if want and len(want & w) / max(1, min(len(want), len(w))) >= 0.5:
+                    return f"{job} {d.strftime('%d-%b-%y')}"
+        return None
+
     def mark(self, g, b):
         """Highlight + note for every cell this system writes."""
         h = self.cfg.get("highlight") or {}
@@ -184,10 +241,13 @@ class Runner:
                 if not row:
                     self.write_log(g, [m], "APPROVAL - JOB NOT FOUND", job=job, summary=m["text"][:200], check="CHECK")
                     continue
+                if self.job_is_closed(tab, row):
+                    self.write_log(g, [m], "OLD JOB (before Apr-2025) - IGNORED", tab, row, job)
+                    continue
                 want = words(desc.get(job, ""))
                 if len(want) >= 2:     # line names the work -> must match the row, else the job no is someone else's
-                    have = words(self.sheet.cell(tab, "WORK DESCRIPTION (SHORT)", row) + " " +
-                                 self.sheet.cell(tab, "DETAILS OF JOB", row))
+                    have = words(self.rowval(tab, row, "WORK DESCRIPTION (SHORT)") + " " +
+                                 self.rowval(tab, row, "DETAILS OF JOB"))
                     if len(want & have) / max(1, min(len(want), len(have))) < 0.3:
                         self.write_log(g, [m], "APPROVAL - JOB NO / WORK MISMATCH", tab, row, job,
                                        summary=desc[job][:200], check="CHECK: job no points to other work")
@@ -233,8 +293,12 @@ class Runner:
         if x["kind"] == "update":
             job = x["job_no"] or next((self.jobs[m["quoted"]]["job"] for m in b if m["quoted"] in self.jobs), "")
             tab, row = self.locate_job(job) if job else (None, None)
+            if row and self.job_is_closed(tab, row):
+                self.write_log(g, b, "OLD JOB (before Apr-2025) - IGNORED", tab, row, job, summary=x["summary"])
+                return
             if row and not DRY and "REMARKS" in self.sheet.headers(tab):
-                old = self.sheet.cell(tab, "REMARKS", row)
+                old = self.rowval(tab, row, "REMARKS")
+                self._rows.pop((tab, row), None)
                 self.sheet.write_row(tab, row, {"REMARKS": (old + "\n" if old else "") + f"{b[0]['date']} AUTO (WhatsApp): {x['summary']}"},
                                      mark=self.mark(g, b))
             self.write_log(g, b, "UPDATE" if row else "UPDATE - JOB NOT FOUND", tab or "", row or "", job,
@@ -244,7 +308,7 @@ class Runner:
         # ---- new request ----
         key = eq_key(x.get("work_description", ""))[:60]
         now = b[0]["ts"]
-        self.recent = [r for r in self.recent if now - r["ts"] < 7 * 86400]
+        self.recent = [r for r in self.recent if now - r["ts"] < 15 * 86400]     # R12: 15 days
         val = x.get("approved_value") or 0
         mine = words(x.get("work_description", ""))
 
@@ -263,22 +327,26 @@ class Runner:
 
         t = self.cfg["tabs"]
         value = x.get("approved_value")
-        if value in (None, 0) or "rate" in [s.lower() for s in x.get("missing") or []]:
+        cat, prio = x.get("category") or "", x.get("priority") or "NORMAL"
+        missing = [s.lower() for s in x.get("missing") or []]
+        civil_gap = cat == "CIVIL" and any(k in missing for k in ("photo", "drawing", "quotation"))      # R3
+        if value in (None, 0) or "rate" in missing or civil_gap:                                       # R2 / R3
             tab, hr = t["awaiting_rate"], t["awaiting_rate_header_row"]
             hit = self.already_in_sheet(tab, x, hr, desc_h="ITEM", val_h="-", det_h="RATE / SUPPLIER", job_h="JOB NO (AFTER ENTRY)")
             if hit:
                 self.write_log(g, b, "ALREADY IN AWAITING RATE", tab, job=hit, summary=x["summary"])
                 return
             row = self.sheet.next_row(tab, "Received on (WhatsApp)", hr)
+            status = "Awaiting photos & drawings" if civil_gap else "Awaiting rate"
             vals = {"Received on (WhatsApp)": b[0]["date"], "Requested by": x.get("name") or b[0]["push"],
                     "Item": x.get("work_description"), "Qty": "", "Machine": x.get("equipment"),
-                    "Missing": ", ".join(x.get("missing") or ["rate"]), "Status": "Awaiting rate",
+                    "Missing": ", ".join(x.get("missing") or ["rate"]), "Status": status,
                     "Rate / supplier": x.get("details")}
             if DRY:
                 log("DRY AWAITING", tab, row, vals)
             else:
                 self.sheet.write_row(tab, row, vals, header_row=hr, mark=self.mark(g, b))
-            self.write_log(g, b, "AWAITING RATE", tab, row, summary=x["summary"], check=check)
+            self.write_log(g, b, status.upper(), tab, row, summary=x["summary"], check=check)
             self.recent.append({"key": key, "unit": g["unit"], "ts": now, "value": val, "words": sorted(mine), "job": ""})
             return
 
@@ -289,6 +357,41 @@ class Runner:
             self.write_log(g, b, "ALREADY IN SHEET - SKIPPED", tab, job=hit, value=value, summary=x["summary"])
             self.recent.append({"key": key, "unit": g["unit"], "ts": now, "value": val, "words": sorted(mine), "job": hit})
             return
+        # flags written in front of REMARKS
+        flags = []
+        if prio == "MOST_URGENT" or cat == "CHILLER":                                                  # R7
+            flags.append("MOST URGENT (CHILLER) - send to approver + MD now")
+        elif prio == "URGENT":
+            flags.append("URGENT")
+        if cat in ("AMC", "POLLUTION"):                                                                # R8
+            flags.append("AUTO-APPROVE RULE: AMC <=5% increase / pollution - check last AMC value")
+        rep = self.repeat_repair(tab, x) if cat == "REPAIR" or "REPAIR" in (x.get("approval_type") or "") else None
+        if rep:                                                                                        # R6
+            flags.append(f"REPEAT REPAIR ({rep}) - ask Sanjay ji: repair or new?")
+
+        # human review queue: low confidence or > Rs 10 lakh (not chiller) -> not entered, Puja checks first
+        conf = x.get("confidence")
+        lim = self.cfg.get("review", {}).get("max_value", 1000000)
+        why = []
+        if conf is not None and conf < self.cfg.get("review", {}).get("min_confidence", 0.8):
+            why.append(f"AI confidence {conf:.2f}")
+        if value and value > lim and cat != "CHILLER":
+            why.append(f"value above Rs {ai.inr(lim)}")
+        if why:
+            rt = t.get("review", "WA REVIEW QUEUE")
+            rec = [dt.datetime.now().strftime("%d-%b-%y %H:%M"), g["name"], x.get("name") or b[0]["push"], tab,
+                   ", ".join(why), b[0]["date"], x.get("equipment") or "LOCATION", x.get("work_description"),
+                   value or "", x.get("details"), x.get("approval_type"), x.get("work_type"), x.get("account_posting"),
+                   "; ".join(flags + ([f"CHECK: {check}"] if check else [])), "PENDING REVIEW", " ".join(m["id"] for m in b)]
+            if DRY:
+                log("DRY REVIEW", rec)
+            else:
+                self.sheet.ensure_tab(rt, REVIEW_HEADER)
+                self.sheet.append(rt, [rec])
+            self.write_log(g, b, "REVIEW QUEUE (not entered)", rt, value=value, summary=x["summary"], check=", ".join(why))
+            self.recent.append({"key": key, "unit": g["unit"], "ts": now, "value": val, "words": sorted(mine), "job": "review"})
+            return
+
         row = self.sheet.next_row(tab)
         vals = {
             "DATE": b[0]["date"],
@@ -302,7 +405,7 @@ class Runner:
             "APPROVED VALUE": value,
             "DETAILS OF JOB": x.get("details"),
             "NAME": x.get("name") or b[0]["push"].upper(),
-            "REMARKS": "AUTO (WhatsApp)" + (f" - CHECK: {check}" if check else ""),
+            "REMARKS": " | ".join(["AUTO (WhatsApp)"] + flags + ([f"CHECK: {check}"] if check else [])),
         }
         if DRY:
             log("DRY ROW", tab, row, vals)
@@ -315,7 +418,8 @@ class Runner:
             for m in b:
                 self.jobs[m["id"]] = {"tab": tab, "row": row, "job": job}
         self.recent.append({"key": key, "unit": g["unit"], "ts": now, "value": val, "words": sorted(mine), "job": job})
-        self.write_log(g, b, "NEW JOB", tab, row, job, value, x["summary"], check)
+        self.write_log(g, b, "NEW JOB" + (" - MOST URGENT" if "MOST URGENT" in " ".join(flags) else ""),
+                       tab, row, job, value, x["summary"], "; ".join(flags + ([check] if check else [])))
 
     # ---------- run ----------
     def run(self):
