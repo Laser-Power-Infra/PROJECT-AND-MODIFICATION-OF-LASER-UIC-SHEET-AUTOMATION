@@ -72,3 +72,11 @@ Phone numbers are in `secrets/people.json` (not in git): `approver_l1`, `approve
 
 With `enabled = false` every message is only written to the log as `WOULD SEND`.
 Not possible yet: stock check (Power BI/ERP access), approval pack in Drive (folder + template).
+
+## ERP (SFG Data API, read-only) - `erp.enabled`
+| ERP table | Used for |
+|---|---|
+| `oracle_894e5742` STOCK_REPORT | R4: usable stock of the item codes (G0019 and godowns named (OLD) / NON-MOVING / FG / WIP / SCRAP / REJECT left out). All in stock -> no purchase job, pick-up message, row in WA REVIEW QUEUE. Part in stock -> job for the balance qty only |
+| `oracle_itx_fy_monthly` GRNI | R9/R10: last 5 purchases (date, vendor, rate) -> APPROVE / NEGOTIATE / CHECK RATE in REMARKS and in the approver message |
+| `oracle_itx_recent` GRNI | after entry: GRN NO, GRN date, MATERIAL PO NO, Material Received Status of the job (empty cells only) |
+Only ERP item codes (like SM2000007) are used; HSN codes are ignored. Tables are cached for `cache_minutes`.

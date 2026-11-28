@@ -103,9 +103,22 @@
     "178271627030629": "PUJA"
   },
   "erp": {
-    "enabled": false,
-    "route": "",
-    "token_file": "secrets/erp-token.txt"
+    "enabled": true,
+    "url": "http://192.168.1.190:8090",
+    "exclude_godowns": [
+      "G0019"
+    ],
+    "cache_minutes": 60,
+    "_note": "SFG Data API (read-only). STOCK_REPORT -> stock check (R4), ITX_FY_MONTHLY GRNI -> last purchase rate (R9/R10), ITX_RECENT GRNI -> GRN NO / GRN date / MATERIAL PO NO",
+    "exclude_godown_words": [
+      "(OLD)",
+      "NON-MOVING",
+      "NON MOVING",
+      "FG ",
+      "SCRAP",
+      "REJECT",
+      " WIP"
+    ]
   },
   "highlight": {
     "color": "#E4D7F5",

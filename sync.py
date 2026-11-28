@@ -13,6 +13,7 @@ import traceback
 import ai
 from common import load_config, read_state, write_state
 from gsheet import Sheet, norm
+from erp import item_code
 from wa import Evolution
 
 JOB_RE = re.compile(r"\bJOB(?:_[US])?23-\d{4,5}\b", re.I)
@@ -108,7 +109,9 @@ class Runner:
         self._jobidx = None
         self.dry, self.log = DRY, log
         from approvals import Router
+        from erp import ERP
         self.router = Router(self)
+        self.erp = ERP(self.cfg)
         t = self.cfg["tabs"]
         if not DRY:
             self.sheet.ensure_tab(t["log"], LOG_HEADER)
@@ -210,10 +213,27 @@ class Runner:
         Returns (text for message/remarks, suggestion APPROVE / NEGOTIATE / CHECK RATE or '')."""
         hist = self.history(self.cfg["tabs"]["LASER"]["project"])
         notes, sugg = [], []
+
+        def judge(rate, last):
+            if unit == "UIC":
+                return "APPROVE" if rate <= last else "NEGOTIATE"
+            return "NEGOTIATE" if rate > last * 1.10 else ("APPROVE" if rate <= last else "CHECK RATE")
         for it in x.get("items") or []:
-            code, rate = (it.get("code") or "").upper().strip(), it.get("rate")
-            if not code or not rate or len(code) < 6:
+            code, rate = item_code(it.get("code")), it.get("rate")
+            if not code or not rate:
                 continue
+            if self.erp.on:                     # ERP purchase history (GRN) first
+                try:
+                    p = self.erp.purchases(code, 5)
+                except Exception as e:
+                    log("ERP ERROR", repr(e)[:100])
+                    p = []
+                if p:
+                    d0, v0, _q, r0 = p[0]
+                    sugg.append(judge(rate, r0))
+                    notes.append(f"{code} last Rs {ai.inr(r0)} ({v0[:25]} {d0})"
+                                 + (f", prev {', '.join('Rs ' + ai.inr(r) for _d, _v, _q2, r in p[1:3])}" if len(p) > 1 else ""))
+                    continue
             for d, _e, job, _w, _v, det in reversed(hist):
                 if code not in det.upper():
                     continue
@@ -224,11 +244,7 @@ class Runner:
                 last = float(m.group(1).replace(",", ""))
                 if not last:
                     continue
-                if unit == "UIC":
-                    s = "APPROVE" if rate <= last else "NEGOTIATE"
-                else:
-                    s = "NEGOTIATE" if rate > last * 1.10 else ("APPROVE" if rate <= last else "CHECK RATE")
-                sugg.append(s)
+                sugg.append(judge(rate, last))
                 notes.append(f"{code} last Rs {ai.inr(last)} ({job} {d.strftime('%d-%b-%y') if d else ''})"
                              + (" LASER REF" if unit == "UIC" else ""))
                 break
@@ -236,6 +252,88 @@ class Runner:
             return "", ""
         s = "NEGOTIATE" if "NEGOTIATE" in sugg else ("CHECK RATE" if "CHECK RATE" in sugg else "APPROVE")
         return "; ".join(notes), s
+
+    def stock_check(self, x):
+        """R4: usable ERP stock (G0019 excluded) of the coded items. Returns (text, fully_covered).
+        Partly covered items keep only the balance qty (amount recomputed)."""
+        if not self.erp.on or x.get("approval_type") == "STORE ISSUE":
+            return "", False
+        items = x.get("items") or []
+        notes, covered, changed = [], 0, False
+        for it in items:
+            code, q = item_code(it.get("code")), it.get("qty")
+            if not code or not q:
+                continue
+            try:
+                st = self.erp.stock(code)
+            except Exception as e:
+                log("ERP ERROR", repr(e)[:100])
+                return "", False
+            have = sum(s[2] for s in st)
+            if have <= 0:
+                continue
+            where = ", ".join(f"{gc} {gn[:22]}: {ai.inr(qq)}" for gc, gn, qq in st[:3])
+            notes.append(f"{code} {ai.inr(have)} in store ({where})")
+            if have >= q:
+                covered += 1
+            else:
+                it["qty"], it["amount"], changed = q - have, None, True
+                it["note"] = ((it.get("note") or "") + f" BUY BALANCE {ai.inr(q - have)} (STOCK {ai.inr(have)})").strip()
+        full = bool(items) and covered == len(items)
+        if changed and not full:
+            ai.finish(x)
+        return "; ".join(notes), full
+
+    def stock_available(self, g, b, x, stock_txt):
+        """R4: everything is in store -> no purchase job; pick-up message in the group, row in the review queue."""
+        names = ", ".join((it.get("item") or "")[:40] for it in x.get("items") or [])
+        tag = f"@{b[0]['phone']}" if b[0]["phone"] else (x.get("name") or b[0]["push"])
+        self.router.send(g["gid"], f"{tag} {names} is available in stock: {stock_txt}. Please issue from store; no purchase needed.",
+                         mentioned=[b[0]["phone"]], what="STOCK AVAILABLE")
+        rt = self.cfg["tabs"].get("review", "WA REVIEW QUEUE")
+        rec = [dt.datetime.now().strftime("%d-%b-%y %H:%M"), g["name"], x.get("name") or b[0]["push"], "-",
+               "STOCK AVAILABLE - issue from store, no purchase job", b[0]["date"], x.get("equipment") or "LOCATION",
+               x.get("work_description"), x.get("approved_value") or "", x.get("details"), x.get("approval_type"),
+               x.get("work_type"), x.get("account_posting"), stock_txt, "STOCK - NO PURCHASE", " ".join(m["id"] for m in b)]
+        if DRY:
+            log("DRY STOCK", rec)
+        else:
+            self.sheet.ensure_tab(rt, REVIEW_HEADER)
+            self.sheet.append(rt, [rec])
+        self.write_log(g, b, "STOCK AVAILABLE - NO PURCHASE", rt, summary=x["summary"], check=stock_txt)
+
+    def fill_grn(self):
+        """After approval: GRN NO / GRN date / MATERIAL PO NO / Material Received Status from ERP GRNs of the job's items."""
+        if not self.erp.on:
+            return
+        for j in self.router.st["jobs"].values():
+            if j.get("grn") or not j.get("codes") or j.get("status") in ("REJECTED",):
+                continue
+            jd = sheet_date(j.get("date", ""))
+            hits = []
+            for code in j["codes"]:
+                for grn, d, po, vend, q, rate in self.erp.grns(code):
+                    if jd and dt.date.fromisoformat(d) < jd:
+                        continue
+                    if j.get("vendor") and not (words(vend) & words(j["vendor"])):
+                        continue
+                    hits.append((grn, d, po))
+            if not hits:
+                continue
+            grn = sorted(set(hits), key=lambda h: h[1])
+            vals = {"GRN NO": ", ".join(h[0] for h in grn), "GRN date": dt.date.fromisoformat(grn[-1][1]).strftime("%d-%b-%y"),
+                    "MATERIAL PO NO": ", ".join(sorted({h[2] for h in grn if h[2]})),
+                    "Material Received Status": "RECEIVED" if len({c for c in j["codes"]}) <= len(grn) else "PARTIAL"}
+            row_now = {h: self.rowval(j["tab"], j["row"], h) for h in vals}
+            vals = {h: v for h, v in vals.items() if not row_now.get(h)}      # never overwrite what people filled
+            if vals and not DRY:
+                self.sheet.write_row(j["tab"], j["row"], vals, mark={"color": self.cfg["highlight"]["color"],
+                                                                      "note": "AUTO from ERP (GRN)"})
+            j["grn"] = grn[-1][0]
+            log("GRN FILLED" if vals else "GRN ALREADY IN SHEET", j["job"], vals)
+            self.write_log({"name": "ERP", "unit": j["unit"]}, [{"push": "ERP", "phone": "", "sender": "ERP", "id": ""}],
+                           "GRN FROM ERP", j["tab"], j["row"], j["job"], summary=str(vals)[:200])
+        self.router.save()
 
     def last_amc(self, tab, x):
         """R8: value of the previous AMC for the same work in the last ~15 months."""
@@ -385,6 +483,11 @@ class Runner:
             return
 
         t = self.cfg["tabs"]
+        stock_txt, stock_full = self.stock_check(x)                                                   # R4
+        if stock_full:
+            self.stock_available(g, b, x, stock_txt)
+            self.recent.append({"key": key, "unit": g["unit"], "ts": now, "value": val, "words": sorted(mine), "job": "stock"})
+            return
         value = x.get("approved_value")
         cat, prio = x.get("category") or "", x.get("priority") or "NORMAL"
         missing = [s.lower() for s in x.get("missing") or []]
@@ -437,6 +540,8 @@ class Runner:
                              "AMC: last AMC value not found in sheet - normal approval")
         if auto:
             flags.append(f"AUTO-APPROVE RULE ({auto})")
+        if stock_txt:
+            flags.append(f"STOCK: {stock_txt} - buy only balance")
         last_txt, suggestion = self.last_rates(x, g["unit"])                                           # R9 / R10
         if last_txt:
             flags.append(f"LAST RATE: {last_txt} -> {suggestion}")
@@ -510,7 +615,9 @@ class Runner:
                 "item": f"{x.get('work_description')} - {x.get('equipment') or ''}".strip(" -"),
                 "value": value, "vendor": (x.get("vendor") or "").upper(), "date": b[0]["date"],
                 "prio": "MOST_URGENT" if (prio == "MOST_URGENT" or cat == "CHILLER") else prio,
-                "last": last_txt, "suggestion": suggestion or ("CHECK" if check else "")}
+                "last": last_txt, "suggestion": suggestion or ("CHECK" if check else ""),
+                "stock": (stock_txt + " - buy balance") if stock_txt else ("Nil" if self.erp.on else ""),
+                "codes": [item_code(it.get("code")) for it in x.get("items") or [] if item_code(it.get("code"))]}
         if not (auto and self.router.auto_approve(info, auto)):
             self.router.add_job(info)
 
@@ -545,6 +652,10 @@ class Runner:
                     write_state("checkpoint.json", ckpt)
                     write_state("jobs.json", self.jobs)
                     write_state("recent.json", self.recent)
+        try:                                   # ERP: GRN / PO for entered jobs
+            self.fill_grn()
+        except Exception as e:
+            log("ERP GRN ERROR", repr(e)[:200])
         try:                                   # approvals: send / replies / reminders / escalation / digests
             self.router.cycle()
         except Exception as e:
