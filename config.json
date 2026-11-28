@@ -147,6 +147,7 @@
     "escalate_hours": 24,
     "awaiting_followup_hours": 24,
     "daily_summary_time": "19:00",
-    "_people": "phone numbers live in secrets/people.json (not in git): approver_l1/approver_l2/md {name, number[, jid]}, alert_numbers []"
+    "_people": "phone numbers live in secrets/people.json (not in git): approver_l1/approver_l2/md {name, number[, jid]}, alert_numbers []",
+    "alerts_enabled": true
   }
 }

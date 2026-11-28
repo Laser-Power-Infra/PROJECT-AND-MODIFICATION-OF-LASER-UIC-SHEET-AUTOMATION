@@ -286,6 +286,13 @@ class Router:
         if time.time() - self.st.get("last_alert", 0) < 3600:
             return
         for n in self.cfg.get("alert_numbers") or []:
-            self.send(str(n), f"approval-sheet-sync error: {text[:300]}", what="ALERT")
+            msg = f"approval-sheet-sync error: {text[:300]}"
+            if self.cfg.get("alerts_enabled", True) and not self.r.dry:   # alerts go even when routing is off
+                try:
+                    self.r.evo.send(str(n), msg)
+                except Exception as e:
+                    self.r.log("ALERT FAILED", repr(e)[:100])
+            else:
+                self.r.log("WOULD SEND ALERT", str(n)[-4:], msg[:120])
         self.st["last_alert"] = time.time()
         self.save()
