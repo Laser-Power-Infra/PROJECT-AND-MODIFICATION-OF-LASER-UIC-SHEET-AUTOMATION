@@ -1,0 +1,366 @@
+"""WhatsApp approval groups -> PROJECT AND MODIFICATION sheet.
+
+python sync.py --once          one run (writes)
+python sync.py --once --dry    one run, print rows, write nothing, checkpoint not moved
+python sync.py                 loop every interval_minutes (Docker)
+"""
+import datetime as dt
+import re
+import sys
+import time
+import traceback
+
+import ai
+from common import load_config, read_state, write_state
+from gsheet import Sheet, norm
+from wa import Evolution
+
+JOB_RE = re.compile(r"\bJOB(?:_[US])?23-\d{4,5}\b", re.I)
+APPROVED_RE = re.compile(r"\bapproved\b", re.I)
+NOT_APPROVAL_LINE_RE = re.compile(r"(noted|query|not\s+approved|hold|reject)", re.I)
+APPROVAL_DATE_RE = re.compile(r"\((?:[\d/]+/)?(\d{1,2}-[A-Za-z]{3}-\d{2})\)")
+# reminder-only text: every word is one of these -> no Gemini call
+FILLER = set("urgent urgently approval approvals approve aproval pending panding pandig require required requires "
+             "need needed please pls plz sir madam maam mam ma'am immediate immediately very kindly is for the of "
+             "still waiting ok okay thanks thank you noted reminder".split())
+LOG_HEADER = ["Time", "Group", "Unit", "Sender", "Action", "Tab", "Row", "Job no", "Value", "Summary", "Check", "Msg ids"]
+
+DRY = "--dry" in sys.argv
+
+
+def log(*a):
+    print(dt.datetime.now().strftime("%H:%M:%S"), *a, flush=True)
+
+
+def bundles_of(msgs, gap_min):
+    out = []
+    for m in msgs:
+        if out and out[-1][-1]["sender"] == m["sender"] and m["ts"] - out[-1][-1]["ts"] <= gap_min * 60:
+            out[-1].append(m)
+        else:
+            out.append([m])
+    return out
+
+
+GEMINI_MIME = {"application/pdf", "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"}
+EXT_MIME = {".pdf": "application/pdf", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
+
+
+def usable_media(mime, data):
+    """Only what Gemini can read; a ZIP (WhatsApp photos zipped) is opened and its images/PDFs used."""
+    mime = (mime or "").split(";")[0].lower()
+    if mime in GEMINI_MIME:
+        return [(mime, data)]
+    if "zip" in mime:
+        import io
+        import os
+        import zipfile
+        try:
+            z = zipfile.ZipFile(io.BytesIO(data))
+        except zipfile.BadZipFile:
+            return []
+        out = []
+        for n in sorted(z.namelist()):
+            t = EXT_MIME.get(os.path.splitext(n)[1].lower())
+            if t and z.getinfo(n).file_size < 15_000_000:
+                out.append((t, z.read(n)))
+        return out
+    return []
+
+
+STOP = set("REQUIRED FOR THE AND OF WITH NOS NO PCS RS GST EXTRA FREIGHT INCL L1 MM KG LTR SET".split())
+
+
+def words(s):
+    return {w for w in re.findall(r"[A-Z0-9]{2,}", str(s).upper()) if w not in STOP}
+
+
+def eq_key(s):
+    s = re.sub(r"NO(?=\d)", "", str(s).upper())
+    return re.sub(r"[^A-Z0-9]", "", s)
+
+
+class Runner:
+    def __init__(self):
+        self.cfg = load_config()
+        self.sheet = Sheet(self.cfg["sheet_id"])
+        self.evo = Evolution(self.cfg)
+        self.jobs = read_state("jobs.json", {})        # msg id -> {tab,row,job}
+        self.recent = read_state("recent.json", [])    # [{key,unit,ts,job}]
+        self._equip = None
+        self._jobidx = None
+        t = self.cfg["tabs"]
+        if not DRY:
+            self.sheet.ensure_tab(t["log"], LOG_HEADER)
+
+    # ---------- helpers ----------
+    def equipment_id(self, name):
+        if not name or name.upper() == "LOCATION" or re.search(r"&|,| AND ", name.upper()):
+            return ""
+        if self._equip is None:
+            rows = self.sheet.get(f"'{self.cfg['tabs']['equipment_master']}'!A2:B")
+            self._equip = {}
+            for r in rows:
+                if len(r) >= 2:
+                    self._equip.setdefault(eq_key(r[1]), []).append(r[0])
+        hits = self._equip.get(eq_key(name), [])
+        return hits[0] if len(hits) == 1 else ""
+
+    def write_log(self, g, b, action, tab="", row="", job="", value="", summary="", check=""):
+        rec = [dt.datetime.now().strftime("%d-%b-%y %H:%M"), g["name"], g["unit"],
+               b[0]["push"] or b[0]["phone"] or b[0]["sender"], action, tab, row, job, value, summary, check,
+               " ".join(m["id"] for m in b)]
+        log("LOG", rec[4:11])
+        if not DRY:
+            self.sheet.append(self.cfg["tabs"]["log"], [rec])
+
+    def locate_job(self, job):
+        """JOB NO -> (tab, row); the three JOB NO columns are read once per run."""
+        if self._jobidx is None:
+            t = self.cfg["tabs"]
+            self._jobidx = {}
+            for tab in dict.fromkeys((t["LASER"]["project"], t["LASER"]["store_issue"], t["UIC"]["project"])):
+                for i, v in enumerate(self.sheet.column(tab, "JOB NO")):
+                    if str(v).strip():
+                        self._jobidx.setdefault(str(v).strip().upper(), (tab, i + 2))
+        return self._jobidx.get(job.upper(), (None, None))
+
+    def already_in_sheet(self, tab, x, header_row=1, desc_h="WORK DESCRIPTION (SHORT)", val_h="APPROVED VALUE",
+                         det_h="DETAILS OF JOB", job_h="JOB NO"):
+        """Match against the last 80 filled rows (team still enters by hand). Returns job no / row or None."""
+        hdr = self.sheet.headers(tab, header_row)
+        end = self.sheet.next_row(tab, list(hdr)[0] if header_row != 1 else "DATE", header_row)
+        start = max(header_row + 1, end - 80)
+        from gsheet import col_letter
+        rows = self.sheet.get(f"'{tab}'!A{start}:{col_letter(max(hdr.values()))}{end}")
+        g = lambda r, h: (r[hdr[h]] if h in hdr and hdr[h] < len(r) else "")
+        want = words(x.get("work_description", "") + " " + x.get("details", ""))
+        val = x.get("approved_value") or 0
+        for i, r in enumerate(rows):
+            have = words(g(r, desc_h) + " " + g(r, det_h))
+            try:
+                v = float(str(g(r, val_h)).replace(",", "").replace("Rs", "").strip() or 0)
+            except ValueError:
+                v = 0
+            same_val = val and v and abs(v - val) <= max(1, 0.01 * val)
+            overlap = len(want & have) / max(1, min(len(want), len(have)))
+            if (same_val and overlap >= 0.3) or overlap >= 0.7:
+                return g(r, job_h) or f"row {start + i}"
+        return None
+
+    def mark(self, g, b):
+        """Highlight + note for every cell this system writes."""
+        h = self.cfg.get("highlight") or {}
+        if not h.get("color"):
+            return None
+        when = dt.datetime.now().strftime("%d-%b-%y %H:%M")
+        who = b[0]["push"] or b[0]["phone"] or b[0]["sender"]
+        return {"color": h["color"], "note": f"{h.get('note', 'AUTO from WhatsApp')}\n{g['name']} - {who} - {b[0]['date']}\nwritten {when}"}
+
+    # ---------- handlers ----------
+    def handle_approval(self, g, b):
+        """Puja's 'Approved (dd-Mon-yy) ...' posts: every JOB no on a line that is not a Noted/Query line."""
+        done = False
+        for m in b:
+            if not APPROVED_RE.search(m["text"].split(chr(10))[0]):
+                continue
+            d = APPROVAL_DATE_RE.search(m["text"])
+            date = d.group(1) if d else m["date"]
+            by = "Shambhu da" if "shambhu" in m["text"].lower() else "MD"
+            targets, desc = [], {}
+            for line in m["text"].splitlines():
+                if NOT_APPROVAL_LINE_RE.match(line.strip()):
+                    continue
+                # "JOB23-03145 - HYDRAULIC PUMP ... ; JOB23-03146 - ..." -> text after each job no
+                for part in re.split(r"(?=\bJOB(?:_[US])?23-\d)", line, flags=re.I):
+                    j = JOB_RE.search(part)
+                    if j:
+                        targets.append(j.group(0).upper())
+                        desc[j.group(0).upper()] = part[j.end():]
+            if m["quoted"] in self.jobs and not targets:
+                targets.append(self.jobs[m["quoted"]]["job"])
+            for job in dict.fromkeys(targets):
+                tab, row = self.locate_job(job)
+                if not row:
+                    self.write_log(g, [m], "APPROVAL - JOB NOT FOUND", job=job, summary=m["text"][:200], check="CHECK")
+                    continue
+                want = words(desc.get(job, ""))
+                if len(want) >= 2:     # line names the work -> must match the row, else the job no is someone else's
+                    have = words(self.sheet.cell(tab, "WORK DESCRIPTION (SHORT)", row) + " " +
+                                 self.sheet.cell(tab, "DETAILS OF JOB", row))
+                    if len(want & have) / max(1, min(len(want), len(have))) < 0.3:
+                        self.write_log(g, [m], "APPROVAL - JOB NO / WORK MISMATCH", tab, row, job,
+                                       summary=desc[job][:200], check="CHECK: job no points to other work")
+                        continue
+                if not DRY:
+                    self.sheet.write_row(tab, row, {"APPROVAL OF MD SIR": True, "APPROVAL DATE": date},
+                                         mark=self.mark(g, [m]))
+                self.write_log(g, [m], f"APPROVED ({by})", tab, row, job, summary=date)
+                done = True
+            if not targets:
+                self.write_log(g, [m], "APPROVAL - NO JOB NO", summary=m["text"][:200], check="CHECK")
+        return done
+
+    def handle(self, g, b):
+        texts = " ".join(m["text"] for m in b)
+        has_media = any(m["is_media"] for m in b)
+        approver = b[0]["sender"] in self.cfg["approvers"] or b[0]["phone"] in self.cfg["approvers"]
+
+        if approver:                       # approvals / "entered" notes: rules only, no Gemini
+            if not self.handle_approval(g, b) and texts:
+                self.write_log(g, b, "NOTE (approver)", summary=texts[:200])
+            return
+        ws = re.findall(r"[a-z']+", texts.lower())
+        if not has_media and not JOB_RE.search(texts) and (len(texts) < 20 or all(w in FILLER for w in ws)):
+            return                         # "approval pending" reminders, ok / thanks / emoji
+
+        media, cap = [], self.cfg["gemini"]["max_media_per_request"]
+        for m in b:
+            if m["is_media"] and len(media) < cap:
+                got = self.evo.media(m["id"])
+                if got:
+                    media += usable_media(*got)[:cap - len(media)]
+        try:
+            x = ai.extract(self.cfg, g["unit"], g["name"], b, media)
+        except ai.BadAnswer as e:
+            self.write_log(g, b, "NOT READ - ENTER BY HAND", summary=(texts or b[0]["file"])[:200], check=f"CHECK: {e}")
+            return
+        x["job_no"] = (x.get("job_no") or "").upper()
+        check = ", ".join(x.get("unsure") or [])
+
+        if x["kind"] == "other":
+            return
+        if x["kind"] == "update":
+            job = x["job_no"] or next((self.jobs[m["quoted"]]["job"] for m in b if m["quoted"] in self.jobs), "")
+            tab, row = self.locate_job(job) if job else (None, None)
+            if row and not DRY and "REMARKS" in self.sheet.headers(tab):
+                old = self.sheet.cell(tab, "REMARKS", row)
+                self.sheet.write_row(tab, row, {"REMARKS": (old + "\n" if old else "") + f"{b[0]['date']} AUTO (WhatsApp): {x['summary']}"},
+                                     mark=self.mark(g, b))
+            self.write_log(g, b, "UPDATE" if row else "UPDATE - JOB NOT FOUND", tab or "", row or "", job,
+                           summary=x["summary"], check=check)
+            return
+
+        # ---- new request ----
+        key = eq_key(x.get("work_description", ""))[:60]
+        now = b[0]["ts"]
+        self.recent = [r for r in self.recent if now - r["ts"] < 7 * 86400]
+        val = x.get("approved_value") or 0
+        mine = words(x.get("work_description", ""))
+
+        def same(r):
+            if r["key"] == key:
+                return True
+            w = set(r.get("words") or [])
+            ov = len(mine & w) / max(1, min(len(mine), len(w)))
+            return bool(val and r.get("value") and abs(r["value"] - val) <= max(1, 0.01 * val) and ov >= 0.5)
+        dup = next((r for r in self.recent if same(r)), None)
+        if dup:
+            same = dup["unit"] == g["unit"]
+            self.write_log(g, b, "DUPLICATE - SKIPPED" if same else f"ALSO IN {dup['unit']} GROUP - SKIPPED",
+                           job=dup.get("job", ""), summary=x["summary"], check="" if same else "CHECK: LASER or UIC?")
+            return
+
+        t = self.cfg["tabs"]
+        value = x.get("approved_value")
+        if value in (None, 0) or "rate" in [s.lower() for s in x.get("missing") or []]:
+            tab, hr = t["awaiting_rate"], t["awaiting_rate_header_row"]
+            hit = self.already_in_sheet(tab, x, hr, desc_h="ITEM", val_h="-", det_h="RATE / SUPPLIER", job_h="JOB NO (AFTER ENTRY)")
+            if hit:
+                self.write_log(g, b, "ALREADY IN AWAITING RATE", tab, job=hit, summary=x["summary"])
+                return
+            row = self.sheet.next_row(tab, "Received on (WhatsApp)", hr)
+            vals = {"Received on (WhatsApp)": b[0]["date"], "Requested by": x.get("name") or b[0]["push"],
+                    "Item": x.get("work_description"), "Qty": "", "Machine": x.get("equipment"),
+                    "Missing": ", ".join(x.get("missing") or ["rate"]), "Status": "Awaiting rate",
+                    "Rate / supplier": x.get("details")}
+            if DRY:
+                log("DRY AWAITING", tab, row, vals)
+            else:
+                self.sheet.write_row(tab, row, vals, header_row=hr, mark=self.mark(g, b))
+            self.write_log(g, b, "AWAITING RATE", tab, row, summary=x["summary"], check=check)
+            self.recent.append({"key": key, "unit": g["unit"], "ts": now, "value": val, "words": sorted(mine), "job": ""})
+            return
+
+        store_only = x.get("approval_type") == "STORE ISSUE" and g["unit"] == "LASER"
+        tab = t[g["unit"]]["store_issue" if store_only else "project"]
+        hit = self.already_in_sheet(tab, x)
+        if hit:
+            self.write_log(g, b, "ALREADY IN SHEET - SKIPPED", tab, job=hit, value=value, summary=x["summary"])
+            self.recent.append({"key": key, "unit": g["unit"], "ts": now, "value": val, "words": sorted(mine), "job": hit})
+            return
+        row = self.sheet.next_row(tab)
+        vals = {
+            "DATE": b[0]["date"],
+            "EQUIPMENT ID": self.equipment_id(x.get("equipment")),
+            "EQUIPMENT": x.get("equipment") or "LOCATION",
+            "LOCATION": x.get("location"),
+            "WORK TYPE": x.get("work_type"),
+            "APPROVAL TYPE OF STORE ISSUE/PROJECT": x.get("approval_type"),
+            "WORK DESCRIPTION (SHORT)": x.get("work_description"),
+            "ACCOUNT POSTING TYPE": x.get("account_posting"),
+            "APPROVED VALUE": value,
+            "DETAILS OF JOB": x.get("details"),
+            "NAME": x.get("name") or b[0]["push"].upper(),
+            "REMARKS": "AUTO (WhatsApp)" + (f" - CHECK: {check}" if check else ""),
+        }
+        if DRY:
+            log("DRY ROW", tab, row, vals)
+            job = "(dry)"
+        else:
+            self.sheet.write_row(tab, row, vals, never=self.cfg["never_write_headers"], mark=self.mark(g, b))
+            job = self.sheet.cell(tab, "JOB NO", row)
+            if self._jobidx is not None and job:
+                self._jobidx[job.upper()] = (tab, row)
+            for m in b:
+                self.jobs[m["id"]] = {"tab": tab, "row": row, "job": job}
+        self.recent.append({"key": key, "unit": g["unit"], "ts": now, "value": val, "words": sorted(mine), "job": job})
+        self.write_log(g, b, "NEW JOB", tab, row, job, value, x["summary"], check)
+
+    # ---------- run ----------
+    def run(self):
+        ckpt = read_state("checkpoint.json", {})
+        start = int(dt.datetime.fromisoformat(self.cfg["start_date"]).timestamp())
+        cutoff = time.time() - self.cfg["settle_minutes"] * 60
+        for gid, g in self.cfg["groups"].items():
+            since = ckpt.get(gid, start)
+            msgs = self.evo.messages(gid, since)
+            bundles = bundles_of(msgs, self.cfg["bundle_gap_minutes"])
+            # a bundle is ready once its sender has been quiet for settle_minutes; keep order -> stop at first unready
+            ready = []
+            for b in bundles:
+                if b[-1]["ts"] > cutoff:
+                    break
+                ready.append(b)
+            if msgs:
+                log(f"{g['unit']} {g['kind']}: {len(msgs)} new msgs, {len(ready)}/{len(bundles)} bundles ready")
+            for b in ready:
+                try:
+                    self.handle(g, b)
+                except Exception as e:
+                    log("ERROR", g["name"], b[0]["id"], repr(e))
+                    traceback.print_exc()
+                    break                          # retry this bundle next run
+                if not DRY:
+                    ckpt[gid] = b[-1]["ts"]
+                    write_state("checkpoint.json", ckpt)
+                    write_state("jobs.json", self.jobs)
+                    write_state("recent.json", self.recent)
+
+
+def main():
+    once = "--once" in sys.argv or DRY
+    while True:
+        try:
+            cfg = load_config()
+            Runner().run()
+        except Exception:
+            traceback.print_exc()
+            cfg = load_config()
+        if once:
+            break
+        time.sleep(cfg["interval_minutes"] * 60)
+
+
+if __name__ == "__main__":
+    main()

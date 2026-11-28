@@ -1,0 +1,13 @@
+services:
+  approval-sheet-sync:
+    build: .
+    container_name: approval-sheet-sync
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Kolkata
+      - EVOLUTION_URL=http://192.168.1.190:6026
+      - EVOLUTION_API_KEY=${EVOLUTION_API_KEY}
+    volumes:
+      - ./secrets:/app/secrets        # credentials.json, token.json, key.txt (Gemini)
+      - ./state:/app/state            # checkpoint, job map, gemini token usage
+      - ./config.json:/app/config.json:ro
