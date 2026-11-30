@@ -85,7 +85,41 @@ def schema(cfg, unit):
     }
 
 
+CACHE = STATE / "ai_cache.json"
+
+
+class LimitHit(Exception):
+    """Daily Gemini call limit reached - bundle waits (checkpoint not moved) and resumes tomorrow."""
+
+
+def calls_today():
+    start = time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))
+    try:
+        with (STATE / "gemini_usage.jsonl").open(encoding="utf-8") as f:
+            return sum(1 for line in f if line.strip() and json.loads(line)["t"] >= start)
+    except FileNotFoundError:
+        return 0
+
+
 def extract(cfg, unit, group_name, bundle, media):
+    """Cached: a bundle that is retried after an error is never sent to Gemini twice."""
+    key = "|".join(m["id"] for m in bundle)
+    try:
+        cache = json.loads(CACHE.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        cache = {}
+    if key in cache:
+        return cache[key]
+    limit = cfg["gemini"].get("max_calls_per_day", 150)
+    if calls_today() >= limit:
+        raise LimitHit(f"Gemini daily limit {limit} reached - will continue tomorrow")
+    x = _extract(cfg, unit, group_name, bundle, media)
+    cache[key] = x
+    CACHE.write_text(json.dumps(dict(list(cache.items())[-500:])), encoding="utf-8")
+    return x
+
+
+def _extract(cfg, unit, group_name, bundle, media):
     """bundle: list of simplified messages; media: list of (mime, bytes)."""
     lines = []
     for m in bundle:

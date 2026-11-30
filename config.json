@@ -12,7 +12,8 @@
   },
   "gemini": {
     "model": "gemini-2.5-flash",
-    "max_media_per_request": 4
+    "max_media_per_request": 4,
+    "max_calls_per_day": 150
   },
   "groups": {
     "120363299948608525@g.us": {
