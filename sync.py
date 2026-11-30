@@ -411,6 +411,7 @@ class Runner:
                     self.sheet.write_row(tab, row, {"APPROVAL OF MD SIR": True, "APPROVAL DATE": date},
                                          mark=self.mark(g, [m]))
                 self.write_log(g, [m], f"APPROVED ({by})", tab, row, job, summary=date)
+                self.router.closed_in_group(job, by)
                 done = True
             if not targets:
                 self.write_log(g, [m], "APPROVAL - NO JOB NO", summary=m["text"][:200], check="CHECK")

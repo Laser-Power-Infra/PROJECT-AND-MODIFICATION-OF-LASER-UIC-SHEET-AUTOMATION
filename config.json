@@ -132,9 +132,9 @@
     "_note": "low AI confidence or value above max_value (not chiller) -> WA REVIEW QUEUE tab, not entered"
   },
   "routing": {
-    "_note": "MD guide sections 6-8. enabled=false: nothing is sent, every message is only logged as WOULD SEND. auto_approve=false: AMC<=5% / pollution jobs go the normal way.",
-    "enabled": false,
-    "auto_approve": false,
+    "_note": "MD guide sections 6-8. enabled=true: approver / group / MD messages are sent (false = only logged as WOULD SEND). auto_approve=true: AMC<=5% / pollution jobs approved automatically.",
+    "enabled": true,
+    "auto_approve": true,
     "approver_l1": {
       "name": "Shambhu da"
     },

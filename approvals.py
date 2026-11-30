@@ -162,8 +162,26 @@ class Router:
         self.save()
 
     # ---------- the timed cycle (called every loop) ----------
+    def closed_in_group(self, job, by):
+        """Approved in the group (Puja's "Approved" line) -> no reminder / escalation for that job any more."""
+        j = self.st["jobs"].get(job)
+        if j and j["status"] in OPEN + ("PENDING_SEND",):
+            j.update(status="APPROVED", decided_by=by, decided_at=time.time(), decision_text="approved in group")
+            self.save()
+
+    def resend_dry(self):
+        """Jobs routed while routing was OFF only got a fake ("dry-") message id -> send them for real now
+        instead of reminding / escalating a message nobody received."""
+        for j in self.st["jobs"].values():
+            if j["status"] in OPEN and str(j.get("l1_msg", "")).startswith("dry-"):
+                j["status"] = "PENDING_SEND"
+                for k in ("l1_msg", "l1_at", "reminded_at", "l2_msg", "l2_at"):
+                    j.pop(k, None)
+
     def cycle(self):
         now = time.time()
+        if self.on and not self.r.dry:
+            self.resend_dry()
         self.send_pending()
         self.capture_replies()
         self.timers(now)
