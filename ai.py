@@ -213,15 +213,12 @@ IMAGE_TYPES = {"image/jpeg", "image/png", "image/gif", "image/webp"}
 
 
 def json_schema(g):
-    """Gemini schema -> JSON schema for Claude structured outputs (objects closed, every field required,
-    optional fields nullable)."""
+    """Gemini schema -> JSON schema for Claude structured outputs (objects closed, every field required).
+    Claude allows only a few union (nullable) fields, so only real numeric nullables (rate/qty/amount/less/written_total)
+    stay nullable; an absent text is "" and an absent list is []."""
     t = g["type"].lower()
     if t == "object":
         props = {k: json_schema(v) for k, v in g["properties"].items()}
-        req = set(g.get("required", []))
-        for k in props:
-            if k not in req and "anyOf" not in props[k]:
-                props[k] = {"anyOf": [props[k], {"type": "null"}]}
         return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
     if t == "array":
         return {"type": "array", "items": json_schema(g["items"])}
