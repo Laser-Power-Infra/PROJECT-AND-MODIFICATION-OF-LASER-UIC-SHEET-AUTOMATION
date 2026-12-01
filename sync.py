@@ -46,6 +46,7 @@ def sheet_date(s):
 LOG_HEADER = ["Time", "Group", "Unit", "Sender", "Action", "Tab", "Row", "Job no", "Value", "Summary", "Check", "Msg ids"]
 
 DRY = "--dry" in sys.argv
+LOGGED_IDS = None        # msg ids in WA SYNC LOG, loaded once per process
 
 
 def log(*a):
@@ -468,7 +469,8 @@ class Runner:
         x["job_no"] = (x.get("job_no") or "").upper()
         check = ", ".join(x.get("unsure") or [])
 
-        if x["kind"] == "other":
+        if x["kind"] == "other":           # logged so the msg id is "done" -> never sent to AI again
+            self.write_log(g, b, "CHAT (no action)", summary=x.get("summary") or texts[:150])
             return
         if x["kind"] == "update":
             job = x["job_no"] or next((self.jobs[m["quoted"]]["job"] for m in b if m["quoted"] in self.jobs), "")
@@ -674,16 +676,29 @@ class Runner:
             q["failed"] = q["failed"][-500:]
             write_state("queue.json", q)
 
+    def logged_ids(self):
+        """Msg ids already in WA SYNC LOG (the sheet survives container / folder / state changes -> never read twice).
+        Read once per container start only (1 Sheets call); after that queue.json keeps the done list."""
+        global LOGGED_IDS
+        if LOGGED_IDS is None:
+            try:
+                col = self.sheet.get(f"'{self.cfg['tabs']['log']}'!L2:L")
+            except Exception as e:
+                raise RuntimeError(f"WA SYNC LOG not readable, intake skipped this run: {e!r}"[:200])
+            LOGGED_IDS = {i for r in col if r for i in str(r[0]).split()}
+            log(f"WA SYNC LOG: {len(LOGGED_IDS)} msg ids already done")
+        return LOGGED_IDS
+
     def intake(self, q):
         """Read groups + approver chats and put every new, settled request in the queue (oldest first)."""
         done = set(q["done"]) | {m["id"] for it in q["items"] for m in it["msgs"]} | \
-               {m["id"] for it in q["failed"] for m in it["msgs"]}
+               {m["id"] for it in q["failed"] for m in it["msgs"]} | set(self.jobs) | self.logged_ids()
         start = int(dt.datetime.fromisoformat(self.cfg["start_date"]).timestamp())
         cutoff = time.time() - self.cfg["settle_minutes"] * 60
         added = 0
         for gid, g in self.cfg["groups"].items():
             since = max(q["floor"].get(gid, start), q["last"].get(gid, start) - self.OVERLAP)
-            msgs = [m for m in self.evo.messages(gid, since) if m["id"] not in done]
+            msgs = [m for m in self.evo.messages(gid, since) if m["id"] not in done and not m["from_me"]]
             for b in bundles_of(msgs, self.cfg["bundle_gap_minutes"]):
                 if b[-1]["ts"] > cutoff:          # sender still typing / sending photos -> next run
                     break

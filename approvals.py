@@ -130,9 +130,9 @@ class Router:
         return True
 
     # ---------- decisions ----------
-    def decide(self, j, decision, by, text, date):
+    def decide(self, j, decision, by, text, date, mid=""):
         g = {"name": j.get("group", ""), "unit": j["unit"]}
-        b = [{"push": by, "phone": "", "sender": by, "id": "", "date": date}]
+        b = [{"push": by, "phone": "", "sender": by, "id": mid, "date": date}]
         if j["status"] not in OPEN + ("PENDING_SEND",):
             self.r.write_log(g, b, f"LATE REPLY ({decision}) - already {j['status']}", j["tab"], j["row"], j["job"], summary=text[:150])
             return
@@ -222,7 +222,7 @@ class Router:
         if not (job and job in self.st["jobs"]):
             job = self.job_from_quote(m.get("quoted_text") or "")
         if job and job in self.st["jobs"]:
-            self.decide(self.st["jobs"][job], classify(m["text"]), name, m["text"], m["date"])
+            self.decide(self.st["jobs"][job], classify(m["text"]), name, m["text"], m["date"], mid=m["id"])
         elif classify(m["text"]) == "APPROVED":
             # guide 6.2: a general "Approved" not on a job message approves nothing -> flag to MD
             open_jobs = [j["job"] for j in self.st["jobs"].values() if j["status"] in OPEN]
@@ -230,8 +230,9 @@ class Router:
             self.send(md, f"{name} replied \"{m['text'][:80]}\" without quoting a job message - nothing approved. "
                           f"Pending: {', '.join(open_jobs)[:300]}", what="GENERAL APPROVAL FLAG")
             self.r.log("GENERAL APPROVAL - NOT APPLIED", name, m["text"][:80])
+            self.r.write_log({"name": f"{name} (1:1)", "unit": ""}, [m], "GENERAL APPROVAL - NOT APPLIED", summary=m["text"][:150])
         else:
-            self.r.log("APPROVER MSG (no job)", name, m["text"][:80])
+            self.r.write_log({"name": f"{name} (1:1)", "unit": ""}, [m], "APPROVER MSG (no job)", summary=m["text"][:150])
 
     def job_from_quote(self, qtext):
         """Reply quotes a bot job message whose id is not in msgmap (state lost / other container sent it):
@@ -270,6 +271,8 @@ class Router:
                                 "phone": phone, "requester": re.sub(r"\s*\(.*", "", field("Requested by")),
                                 "item": field("Item"), "value": float(val) if val else "", "prio": "NORMAL",
                                 "status": "SENT_L1", "l1_at": time.time(), "rebuilt": True}
+        if str(self.r.rowval(tab, row, "APPROVAL OF MD SIR")).strip().upper() == "TRUE":
+            self.st["jobs"][job]["status"] = "APPROVED"     # already approved in the sheet -> a repeat reply is only logged
         self.r.log("JOB REBUILT FROM QUOTE", job, tab, row, gname)
         return job
 
