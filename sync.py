@@ -809,6 +809,10 @@ class Runner:
         q = self.load_queue()
         self.intake(q)
         self.work(q)
+        try:                                   # 95% of the monthly AI budget -> one reminder
+            self.router.budget_warning()
+        except Exception as e:
+            log("BUDGET WARNING ERROR", repr(e)[:150])
         try:                                   # ERP: GRN / PO for entered jobs
             self.fill_grn()
         except Exception as e:

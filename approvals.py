@@ -429,6 +429,31 @@ class Router:
         self.st["budget_alert_month"] = month
         self.save()
 
+    def budget_warning(self):
+        """AI spend reached warn_percent (95%) of the monthly limit -> one WhatsApp per month to the alert numbers."""
+        b = self.r.cfg.get("ai_budget") or {}
+        lim, pct = b.get("monthly_inr"), b.get("warn_percent", 95)
+        month = time.strftime("%Y-%m")
+        if not lim or self.st.get("budget_warn_month") == month:
+            return
+        from ai import cost_month_inr
+        used = cost_month_inr(self.r.cfg)
+        if used < lim * pct / 100:
+            return
+        msg = (f"*AI budget reminder* - Rs {used:.0f} of Rs {lim} used this month ({used / lim * 100:.0f}%). "
+               f"At Rs {lim} the bot pauses AI reading until the 1st of next month. "
+               f"To continue, raise ai_budget.monthly_inr in config.json and push.")
+        for n in self.cfg.get("alert_numbers") or []:
+            if self.r.dry:
+                self.r.log("WOULD SEND BUDGET WARNING", str(n)[-4:], msg[:120])
+                continue
+            try:
+                self.r.evo.send(str(n), msg)
+            except Exception as e:
+                self.r.log("BUDGET WARNING FAILED", repr(e)[:100])
+        self.st["budget_warn_month"] = month
+        self.save()
+
     def alert(self, text):
         """Failed step -> WhatsApp to the alert numbers (at most once an hour)."""
         if time.time() - self.st.get("last_alert", 0) < 3600:

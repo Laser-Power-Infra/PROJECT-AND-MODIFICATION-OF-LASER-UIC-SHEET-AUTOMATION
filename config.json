@@ -189,8 +189,9 @@
     }
   },
   "ai_budget": {
-    "_note": "AI (Gemini/Claude) spend per calendar month. When reached: AI paused, one WhatsApp to routing.alert_numbers (Minmoy), restarts next month.",
+    "_note": "AI (Gemini/Claude) spend per calendar month. When reached: AI paused, one WhatsApp to routing.alert_numbers (Minmoy), restarts next month. At warn_percent (95%) one reminder WhatsApp per month.",
     "monthly_inr": 200,
-    "usd_to_inr": 85
+    "usd_to_inr": 85,
+    "warn_percent": 95
   }
 }
