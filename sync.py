@@ -18,6 +18,7 @@ from erp import item_code
 from wa import Evolution
 
 JOB_RE = re.compile(r"\bJOB(?:_[US])?23-\d{4,5}\b", re.I)
+STORE_RE = re.compile(r"\bSTORE\s*(ISSUES?|TRANSFER|TRANSFAR|TRANSFOR)\b", re.I)
 APPROVED_RE = re.compile(r"\bapproved\b", re.I)
 NOT_APPROVAL_LINE_RE = re.compile(r"(noted|query|not\s+approved|hold|reject)", re.I)
 APPROVAL_DATE_RE = re.compile(r"\((?:[\d/]+/)?(\d{1,2}-[A-Za-z]{3}-\d{2})\)")
@@ -285,6 +286,13 @@ class Runner:
             ai.finish(x)
         return "; ".join(notes), full
 
+    def store_issue_posted(self, g, b, x, job):
+        """Store issue / transfer: job entered without approval -> tell the requester in the group."""
+        tag = f"@{b[0]['phone']}" if b[0]["phone"] else (x.get("name") or b[0]["push"])
+        self.router.send(g["gid"], f"{tag} Job created: *{job}* (STORE ISSUE) - {x.get('work_description')}. "
+                                   f"No approval needed, please collect from store.",
+                         mentioned=[b[0]["phone"]], quoted_id=b[0]["id"], what="STORE ISSUE JOB")
+
     def stock_available(self, g, b, x, stock_txt):
         """R4: everything is in store -> no purchase job; pick-up message in the group, row in the review queue."""
         names = ", ".join((it.get("item") or "")[:40] for it in x.get("items") or [])
@@ -505,9 +513,15 @@ class Runner:
             return
         value = x.get("approved_value")
         cat, prio = x.get("category") or "", x.get("priority") or "NORMAL"
+        # store issue / store transfer: nothing to buy -> no rate, no approval; enter the job directly
+        store_issue = x.get("approval_type") == "STORE ISSUE" or bool(STORE_RE.search(
+            " ".join(str(x.get(k) or "") for k in ("work_description", "summary", "details"))))
+        if store_issue:
+            x["approval_type"] = "STORE ISSUE"
+            x["missing"] = [m for m in x.get("missing") or [] if m.lower() not in ("rate", "vendor", "quotation")]
         missing = [s.lower() for s in x.get("missing") or []]
         civil_gap = cat == "CIVIL" and any(k in missing for k in ("photo", "drawing", "quotation"))      # R3
-        if value in (None, 0) or "rate" in missing or civil_gap:                                       # R2 / R3
+        if not store_issue and (value in (None, 0) or "rate" in missing or civil_gap):                # R2 / R3
             tab, hr = t["awaiting_rate"], t["awaiting_rate_header_row"]
             hit = self.already_in_sheet(tab, x, hr, desc_h="ITEM", val_h="-", det_h="RATE / SUPPLIER", job_h="JOB NO (AFTER ENTRY)")
             if hit:
@@ -530,7 +544,7 @@ class Runner:
             self.recent.append({"key": key, "unit": g["unit"], "ts": now, "value": val, "words": sorted(mine), "job": ""})
             return
 
-        store_only = x.get("approval_type") == "STORE ISSUE" and g["unit"] == "LASER"
+        store_only = store_issue and g["unit"] == "LASER"
         tab = t[g["unit"]]["store_issue" if store_only else "project"]
         hit = self.already_in_sheet(tab, x)
         if hit:
@@ -572,7 +586,7 @@ class Runner:
             why.append(f"AI confidence {conf:.2f}")
         if value and value > lim and cat != "CHILLER":
             why.append(f"value above Rs {ai.inr(lim)}")
-        if why:
+        if why and not store_issue:
             rt = t.get("review", "WA REVIEW QUEUE")
             rec = [dt.datetime.now().strftime("%d-%b-%y %H:%M"), g["name"], x.get("name") or b[0]["push"], tab,
                    ", ".join(why), b[0]["date"], x.get("equipment") or "LOCATION", x.get("work_description"),
@@ -619,6 +633,9 @@ class Runner:
         # ---- approval routing (sends only when routing.enabled) ----
         self.router.rate_arrived(b[0]["phone"], mine, job, b[0]["date"])                             # R2
         if not job:
+            return
+        if store_issue:                                                                                # no approval needed
+            self.store_issue_posted(g, b, x, job)
             return
         if rep and not auto:                                                                           # R6: ask Sanjay ji
             name, num = self.router.person("approver_l2")

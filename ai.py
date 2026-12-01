@@ -37,7 +37,7 @@ Rules for new_request (sheet style, ALL CAPS):
 - work_type / approval_type / account_posting: pick ONLY from the given lists.
   Spares/consumables to buy -> SPARE PURCHASE...STORE ISSUE + STORE & CONSUMABLES; repair parts -> REPAIR & MAINTENANCE + REP_MAINTENANCE;
   outside vendor service/labour/testing/AMC -> REPAIR MAINTENANCE BY OUT SOURCE + REP_MAINTENANCE; new machine/asset/building -> CAPITAL PURCHASE or PROJECT + CAPITAL;
-  only issue from store, nothing to buy -> STORE ISSUE.
+  only issue/transfer from store, nothing to buy ("STORE ISSUE", "STORE TRANSFER") -> STORE ISSUE; then never put "rate"/"vendor"/"quotation" in missing.
 - name: requester full name from signature/text in CAPS, else "".
 - missing: what is needed but absent: "rate", "vendor", "quotation", "photo", "drawing", "qty". Empty if complete.
 - unsure: fields/items you are not sure about (blurry, handwritten, conflicting numbers). Empty if sure.
