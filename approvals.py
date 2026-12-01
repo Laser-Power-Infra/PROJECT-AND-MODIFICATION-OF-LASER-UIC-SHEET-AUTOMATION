@@ -239,6 +239,8 @@ class Router:
                     continue
                 self.st["seen"].append(m["id"])
                 job = self.st["msgmap"].get(m["quoted"] or "")
+                if not (job and job in self.st["jobs"]):
+                    job = self.job_from_quote(m.get("quoted_text") or "")
                 if job and job in self.st["jobs"]:
                     self.decide(self.st["jobs"][job], classify(m["text"]), name, m["text"], m["date"])
                 elif classify(m["text"]) == "APPROVED":
@@ -247,6 +249,46 @@ class Router:
                     self.send(md, f"{name} replied \"{m['text'][:80]}\" without quoting a job message - nothing approved. "
                                   f"Pending: {', '.join(j['job'] for j in open_jobs)[:300]}", what="GENERAL APPROVAL FLAG")
                     self.r.log("GENERAL APPROVAL - NOT APPLIED", name, m["text"][:80])
+
+    def job_from_quote(self, qtext):
+        """Reply quotes a bot job message whose id is not in msgmap (state lost / other container sent it):
+        take the Job No from the quoted text and rebuild the job from the sheet + WA SYNC LOG."""
+        mt = re.search(r"Job No:\s*\*?(JOB(?:_[US])?23-\d{4,5})", qtext or "", re.I)
+        if not mt:
+            return ""
+        job = mt.group(1).upper()
+        if job in self.st["jobs"]:
+            return job
+        tab, row = self.r.locate_job(job)
+        if not tab:
+            return ""
+        field = lambda k: (re.search(rf"{k}:\s*([^\n|]*)", qtext) or [None, ""])[1].strip()
+        gname, phone, ids = "", "", []
+        try:
+            for rec in reversed(self.r.sheet.get(f"'{self.r.cfg['tabs']['log']}'!A2:L")):
+                if len(rec) > 7 and str(rec[7]).strip().upper() == job and str(rec[4]).startswith("NEW JOB"):
+                    gname = rec[1]
+                    ids = (rec[11] if len(rec) > 11 else "").split()
+                    break
+        except Exception:
+            ids = []
+        gid = next((k for k, v in self.r.cfg["groups"].items() if v["name"] == gname), "")
+        if gid and ids:
+            try:
+                for m in self.r.evo.messages(gid, int(time.time()) - 20 * 86400):
+                    if m["id"] in ids:
+                        phone = m.get("phone") or ""
+                        break
+            except Exception:
+                pass
+        val = re.sub(r"[^\d.]", "", field("Amount").split("|")[0])
+        unit = "UIC" if "_U23" in job else "LASER"
+        self.st["jobs"][job] = {"job": job, "tab": tab, "row": row, "unit": unit, "gid": gid, "group": gname,
+                                "phone": phone, "requester": re.sub(r"\s*\(.*", "", field("Requested by")),
+                                "item": field("Item"), "value": float(val) if val else "", "prio": "NORMAL",
+                                "status": "SENT_L1", "l1_at": time.time(), "rebuilt": True}
+        self.r.log("JOB REBUILT FROM QUOTE", job, tab, row, gname)
+        return job
 
     def timers(self, now):
         rem_h, esc_h = self.cfg.get("reminder_hours", 12), self.cfg.get("escalate_hours", 24)
