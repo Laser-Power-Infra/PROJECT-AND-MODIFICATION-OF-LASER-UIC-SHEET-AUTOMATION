@@ -196,7 +196,6 @@ class Router:
         if self.on and not self.r.dry:
             self.resend_dry()
         self.send_pending()
-        self.capture_replies()
         self.timers(now)
         self.followups(now)
         self.digests(now)
@@ -216,39 +215,23 @@ class Router:
                 self.send(md, "FOR INFO (MOST URGENT)\n" + self.job_text(j).replace("Please reply on THIS message: Approved / Hold / Reject", ""),
                           what=f"TO {md_name} (urgent)")
 
-    def capture_replies(self):
-        if not self.on:
-            return
-        open_jobs = [j for j in self.st["jobs"].values() if j["status"] in OPEN]
-        if not open_jobs:
-            return
-        since = int(min(j["l1_at"] for j in open_jobs)) - 60
-        seen = set(self.st["seen"])
-        for lvl in ("approver_l1", "approver_l2"):
-            name, num = self.person(lvl)
-            jid = (self.cfg.get(lvl) or {}).get("jid") or f"{num}@s.whatsapp.net"
-            if not num:
-                continue
-            try:
-                msgs = self.r.evo.messages(jid, since) + self.r.evo.messages(f"{num}@s.whatsapp.net", since, "remoteJidAlt")
-            except Exception as e:
-                self.r.log("REPLY READ FAILED", name, repr(e)[:100])
-                continue
-            for m in msgs:
-                if m["from_me"] or m["id"] in seen or not m["text"]:
-                    continue
-                self.st["seen"].append(m["id"])
-                job = self.st["msgmap"].get(m["quoted"] or "")
-                if not (job and job in self.st["jobs"]):
-                    job = self.job_from_quote(m.get("quoted_text") or "")
-                if job and job in self.st["jobs"]:
-                    self.decide(self.st["jobs"][job], classify(m["text"]), name, m["text"], m["date"])
-                elif classify(m["text"]) == "APPROVED":
-                    # guide 6.2: a general "Approved" not on a job message approves nothing -> flag to MD
-                    md_name, md = self.person("md")
-                    self.send(md, f"{name} replied \"{m['text'][:80]}\" without quoting a job message - nothing approved. "
-                                  f"Pending: {', '.join(j['job'] for j in open_jobs)[:300]}", what="GENERAL APPROVAL FLAG")
-                    self.r.log("GENERAL APPROVAL - NOT APPLIED", name, m["text"][:80])
+    def process_reply(self, lvl, m):
+        """One approver 1:1 message from the queue. Raises on failure -> stays in the queue and is retried."""
+        name, _ = self.person(lvl)
+        job = self.st["msgmap"].get(m["quoted"] or "")
+        if not (job and job in self.st["jobs"]):
+            job = self.job_from_quote(m.get("quoted_text") or "")
+        if job and job in self.st["jobs"]:
+            self.decide(self.st["jobs"][job], classify(m["text"]), name, m["text"], m["date"])
+        elif classify(m["text"]) == "APPROVED":
+            # guide 6.2: a general "Approved" not on a job message approves nothing -> flag to MD
+            open_jobs = [j["job"] for j in self.st["jobs"].values() if j["status"] in OPEN]
+            md_name, md = self.person("md")
+            self.send(md, f"{name} replied \"{m['text'][:80]}\" without quoting a job message - nothing approved. "
+                          f"Pending: {', '.join(open_jobs)[:300]}", what="GENERAL APPROVAL FLAG")
+            self.r.log("GENERAL APPROVAL - NOT APPLIED", name, m["text"][:80])
+        else:
+            self.r.log("APPROVER MSG (no job)", name, m["text"][:80])
 
     def job_from_quote(self, qtext):
         """Reply quotes a bot job message whose id is not in msgmap (state lost / other container sent it):

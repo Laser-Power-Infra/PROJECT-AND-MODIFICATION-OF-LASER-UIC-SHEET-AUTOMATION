@@ -654,40 +654,110 @@ class Runner:
             self.router.add_job(info)
 
     # ---------- run ----------
-    def run(self):
-        ckpt = read_state("checkpoint.json", {})
+    # ---------- queue: every message is stored first, then worked one by one ----------
+    OVERLAP = 2 * 86400          # re-read the last 2 days every run -> late-synced messages are not missed
+    MAX_TRIES = 5                # after this the item goes to "failed" + WA SYNC LOG + alert (never silently dropped)
+
+    def load_queue(self):
+        q = read_state("queue.json", None)
+        if q is None:            # first start: everything up to the old checkpoints / seen list is already done
+            ckpt = read_state("checkpoint.json", {})
+            start = int(dt.datetime.fromisoformat(self.cfg["start_date"]).timestamp())
+            q = {"items": [], "done": list(self.router.st.get("seen", [])), "failed": [],
+                 "floor": {gid: ckpt.get(gid, start) for gid in self.cfg["groups"]},
+                 "floor_replies": int(time.time()) - 86400, "last": {}}
+        return q
+
+    def save_queue(self, q):
+        if not DRY:
+            q["done"] = q["done"][-20000:]
+            q["failed"] = q["failed"][-500:]
+            write_state("queue.json", q)
+
+    def intake(self, q):
+        """Read groups + approver chats and put every new, settled request in the queue (oldest first)."""
+        done = set(q["done"]) | {m["id"] for it in q["items"] for m in it["msgs"]} | \
+               {m["id"] for it in q["failed"] for m in it["msgs"]}
         start = int(dt.datetime.fromisoformat(self.cfg["start_date"]).timestamp())
         cutoff = time.time() - self.cfg["settle_minutes"] * 60
+        added = 0
         for gid, g in self.cfg["groups"].items():
-            g = dict(g, gid=gid)
-            since = ckpt.get(gid, start)
-            msgs = self.evo.messages(gid, since)
-            bundles = bundles_of(msgs, self.cfg["bundle_gap_minutes"])
-            # a bundle is ready once its sender has been quiet for settle_minutes; keep order -> stop at first unready
-            ready = []
-            for b in bundles:
-                if b[-1]["ts"] > cutoff:
+            since = max(q["floor"].get(gid, start), q["last"].get(gid, start) - self.OVERLAP)
+            msgs = [m for m in self.evo.messages(gid, since) if m["id"] not in done]
+            for b in bundles_of(msgs, self.cfg["bundle_gap_minutes"]):
+                if b[-1]["ts"] > cutoff:          # sender still typing / sending photos -> next run
                     break
-                ready.append(b)
-            if msgs:
-                log(f"{g['unit']} {g['kind']}: {len(msgs)} new msgs, {len(ready)}/{len(bundles)} bundles ready")
-            for b in ready:
-                try:
-                    self.handle(g, b)
-                except ai.BudgetHit as e:
-                    log("AI PAUSED", str(e))
+                q["items"].append({"kind": "bundle", "gid": gid, "msgs": b, "tries": 0, "added": int(time.time())})
+                q["last"][gid] = max(q["last"].get(gid, 0), b[-1]["ts"])
+                added += 1
+        if self.router.on:                       # approver 1:1 replies (Shambhu da / Sanjay ji)
+            since = max(q["floor_replies"], q["last"].get("replies", 0) - self.OVERLAP)
+            for lvl in ("approver_l1", "approver_l2"):
+                name, num = self.router.person(lvl)
+                if not num:
+                    continue
+                jid = (self.router.cfg.get(lvl) or {}).get("jid") or f"{num}@s.whatsapp.net"
+                msgs = self.evo.messages(jid, since) + self.evo.messages(f"{num}@s.whatsapp.net", since, "remoteJidAlt")
+                for m in {m["id"]: m for m in msgs}.values():
+                    if m["from_me"] or not m["text"] or m["id"] in done:
+                        continue
+                    done.add(m["id"])
+                    q["items"].append({"kind": "reply", "lvl": lvl, "msgs": [m], "tries": 0, "added": int(time.time())})
+                    q["last"]["replies"] = max(q["last"].get("replies", 0), m["ts"])
+                    added += 1
+        q["items"].sort(key=lambda it: it["msgs"][0]["ts"])
+        if added:
+            log(f"QUEUE +{added} (now {len(q['items'])} waiting)")
+        self.save_queue(q)
+
+    def work(self, q):
+        """Process the queue one item at a time; an item leaves the queue only after it succeeded."""
+        while q["items"]:
+            it = q["items"][0]
+            b = it["msgs"]
+            try:
+                if it["kind"] == "reply":
+                    self.router.process_reply(it["lvl"], b[0])
+                else:
+                    self.handle(dict(self.cfg["groups"][it["gid"]], gid=it["gid"]), b)
+            except (ai.BudgetHit, ai.LimitHit) as e:
+                log("AI PAUSED", str(e))
+                if isinstance(e, ai.BudgetHit):
                     self.router.budget_alert(str(e))
-                    break                          # waits here; continues when the month changes or the limit is raised
-                except Exception as e:
-                    log("ERROR", g["name"], b[0]["id"], repr(e))
-                    traceback.print_exc()
-                    self.router.alert(f"{g['name']}: {repr(e)[:200]}")
-                    break                          # retry this bundle next run
-                if not DRY:
-                    ckpt[gid] = b[-1]["ts"]
-                    write_state("checkpoint.json", ckpt)
-                    write_state("jobs.json", self.jobs)
-                    write_state("recent.json", self.recent)
+                return                                   # waits in the queue, nothing lost
+            except Exception as e:
+                it["tries"] += 1
+                it["error"] = repr(e)[:300]
+                log("ERROR", it.get("gid") or it.get("lvl"), b[0]["id"], f"try {it['tries']}/{self.MAX_TRIES}", repr(e))
+                traceback.print_exc()
+                if it["tries"] < self.MAX_TRIES:
+                    self.save_queue(q)
+                    self.router.alert(f"queue item {b[0]['id']} failed (try {it['tries']}): {repr(e)[:150]}")
+                    return                               # keep order: retry this same item next run
+                q["items"].pop(0)
+                q["failed"].append(it)
+                g = self.cfg["groups"].get(it.get("gid"), {"name": "approver reply", "unit": ""})
+                try:
+                    self.write_log(dict(g), b, "FAILED - ENTER BY HAND", summary=" ".join(m["text"] for m in b)[:200],
+                                   check=it["error"][:150])
+                except Exception:
+                    pass
+                self.router.alert(f"GAVE UP after {self.MAX_TRIES} tries - please enter by hand: {b[0]['push']}: "
+                                  f"{b[0]['text'][:120]} ({it['error'][:100]})")
+                self.save_queue(q)
+                continue
+            q["items"].pop(0)
+            q["done"].extend(m["id"] for m in b)
+            self.save_queue(q)
+            if not DRY:
+                write_state("jobs.json", self.jobs)
+                write_state("recent.json", self.recent)
+                self.router.save()
+
+    def run(self):
+        q = self.load_queue()
+        self.intake(q)
+        self.work(q)
         try:                                   # ERP: GRN / PO for entered jobs
             self.fill_grn()
         except Exception as e:
