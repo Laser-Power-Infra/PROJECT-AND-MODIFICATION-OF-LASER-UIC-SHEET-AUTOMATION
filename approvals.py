@@ -9,7 +9,7 @@ import re
 import time
 
 from ai import inr
-from common import read_state, write_state, SECRETS
+from common import people_from_env, read_state, write_state, SECRETS
 import json
 
 
@@ -37,6 +37,7 @@ class Router:
         self.r = runner
         self.cfg = dict(runner.cfg.get("routing") or {})
         people = read_secret_json("people.json")          # phone numbers are kept out of git
+        people.update(people_from_env())                  # .env wins over secrets/people.json
         for k, v in people.items():
             self.cfg[k] = {**(self.cfg.get(k) or {}), **v} if isinstance(v, dict) else v
         self.on = bool(self.cfg.get("enabled"))

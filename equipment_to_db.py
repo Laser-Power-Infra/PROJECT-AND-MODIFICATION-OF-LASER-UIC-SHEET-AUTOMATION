@@ -56,7 +56,11 @@ def clean(x):
 
 
 def server_url():
-    return (os.getenv("PG_URL") or (ROOT / "secrets" / "pg_url.txt").read_text()).strip().rstrip("/")
+    from common import pg_url
+    u = pg_url()
+    if not u:
+        raise RuntimeError("PG_URL missing in .env")
+    return u
 
 
 def read_sheet(cfg):

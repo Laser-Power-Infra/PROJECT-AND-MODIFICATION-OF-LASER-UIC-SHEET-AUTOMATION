@@ -706,7 +706,8 @@ def nightly_equipment_db(cfg):
     today = dt.date.today().isoformat()
     if dt.datetime.now().strftime("%H:%M") < at or read_state("equipment_db.json", {}).get("day") == today:
         return
-    if not (os.getenv("PG_URL") or (SECRETS / "pg_url.txt").exists()):
+    from common import pg_url
+    if not pg_url():
         return
     try:
         import equipment_to_db

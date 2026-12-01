@@ -105,7 +105,7 @@ jobs:
               if (Test-Path "$old/.env") { Copy-Item -Path "$old/.env" -Destination "${{ env.DEPLOY_DIR }}/.env" -Force }
             }
           }
-          foreach ($f in "secrets/token.json", "secrets/credentials.json", "secrets/key.txt", "secrets/people.json", ".env") {
+          foreach ($f in "secrets/token.json", "secrets/credentials.json", ".env") {   # all other secrets live in .env
             if (-not (Test-Path "${{ env.DEPLOY_DIR }}/$f")) {
               Write-Host "Files now in ${{ env.DEPLOY_DIR }} (names only):"
               Get-ChildItem -Recurse -Force -Depth 2 "${{ env.DEPLOY_DIR }}" | ForEach-Object { Write-Host "  $($_.FullName)" }
