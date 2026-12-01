@@ -1,6 +1,8 @@
 secrets/
 state/
+state-copy-sheet/
 .env
 __pycache__/
-secrets/
-state/
+.git/
+.github/
+*.old.json

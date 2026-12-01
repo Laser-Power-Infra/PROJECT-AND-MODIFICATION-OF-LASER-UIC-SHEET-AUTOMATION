@@ -1,13 +1,17 @@
 services:
   approval-sheet-sync:
+    # CI/CD (.github/workflows/deploy.yml) builds the image to GHCR and the server pulls it.
+    # Manual build on the server still works: docker compose up -d --build
+    image: ghcr.io/${IMAGE_OWNER:-minmoydholey-coder}/approval-sheet-sync:${APP_VERSION:-latest}
     build: .
     container_name: approval-sheet-sync
     restart: unless-stopped
+    env_file:
+      - .env                          # EVOLUTION_API_KEY
     environment:
       - TZ=Asia/Kolkata
       - EVOLUTION_URL=http://192.168.1.190:6026
-      - EVOLUTION_API_KEY=${EVOLUTION_API_KEY}
     volumes:
-      - ./secrets:/app/secrets        # credentials.json, token.json, key.txt (Gemini)
-      - ./state:/app/state            # checkpoint, job map, gemini token usage
+      - ./secrets:/app/secrets        # credentials.json, token.json, key.txt (Gemini), people.json
+      - ./state:/app/state            # checkpoint, job map, routing, gemini usage
       - ./config.json:/app/config.json:ro
