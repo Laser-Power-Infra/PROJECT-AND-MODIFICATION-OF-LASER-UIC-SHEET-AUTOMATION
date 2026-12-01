@@ -379,7 +379,7 @@ class Runner:
             d = APPROVAL_DATE_RE.search(m["text"])
             date = d.group(1) if d else m["date"]
             by = "Shambhu da" if "shambhu" in m["text"].lower() else "MD"
-            targets, desc = [], {}
+            targets, desc, approved = [], {}, []
             for line in m["text"].splitlines():
                 if NOT_APPROVAL_LINE_RE.match(line.strip()):
                     continue
@@ -412,10 +412,23 @@ class Runner:
                                          mark=self.mark(g, [m]))
                 self.write_log(g, [m], f"APPROVED ({by})", tab, row, job, summary=date)
                 self.router.closed_in_group(job, by)
+                approved.append(self.requester_of(job, tab, row))
                 done = True
             if not targets:
                 self.write_log(g, [m], "APPROVAL - NO JOB NO", summary=m["text"][:200], check="CHECK")
+            self.router.group_approved(g["gid"], approved, by, date)
         return done
+
+    def requester_of(self, job, tab, row):
+        """(job, item, phone, name) of who asked for the job: routed job first, else the sheet's NAME column."""
+        j = self.router.st["jobs"].get(job) or {}
+        if j:
+            return job, j.get("item", ""), j.get("phone", ""), j.get("requester", "")
+        name = self.rowval(tab, row, "NAME") if "NAME" in self.sheet.headers(tab) else ""
+        digits = re.sub(r"\D", "", name or "")
+        phone = ("91" + digits[-10:]) if len(digits) >= 10 else ""
+        name = re.sub(r"\(?\+?[\d\s-]{10,}\)?", "", name or "").strip()
+        return job, self.rowval(tab, row, "WORK DESCRIPTION (SHORT)"), phone, name
 
     def handle(self, g, b):
         if all(m.get("from_me") for m in b):     # our own bot posts (approval / follow-up messages)

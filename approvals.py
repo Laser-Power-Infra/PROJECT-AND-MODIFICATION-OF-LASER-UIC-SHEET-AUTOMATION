@@ -140,8 +140,8 @@ class Router:
         if decision == "APPROVED":
             if not self.r.dry:
                 self.r.sheet.write_row(tab, row, {"APPROVAL OF MD SIR": True, "APPROVAL DATE": date}, mark=self.r.mark(g, b))
-            self.send(j["gid"], f"Approved ({date}) - please proceed with PO: {self.tag(j)}  {j['job']} - {j['item']}",
-                      mentioned=[j.get("phone")], what="GROUP APPROVED")
+            self.send(j["gid"], f"✅ {self.tag(j)} your request *{j['job']}* - {j['item']} is *APPROVED* by {by} ({date}). "
+                                f"Please proceed with PO.", mentioned=[j.get("phone")], what="GROUP APPROVED")
             self.st["digest"].append(f"{j['job']} - {j['item'][:60]} - Rs {inr(j['value']) if j.get('value') else '-'} ({by})")
         else:
             if not self.r.dry and "REMARKS" in self.r.sheet.headers(tab):
@@ -149,6 +149,10 @@ class Router:
                 self.r._rows.pop((tab, row), None)
                 self.r.sheet.write_row(tab, row, {"REMARKS": (old + "\n" if old else "") + f"{date} {decision} by {by}: {text[:150]}"},
                                        mark=self.r.mark(g, b))
+            if decision in ("HOLD", "REJECTED"):
+                word = "put on *HOLD*" if decision == "HOLD" else "*REJECTED*"
+                self.send(j["gid"], f"{'⏸' if decision == 'HOLD' else '❌'} {self.tag(j)} your request *{j['job']}* - {j['item']} is {word} "
+                                    f"by {by} ({date}): {text[:150]}", mentioned=[j.get("phone")], what=f"GROUP {decision}")
             if decision == "QUERY":
                 self.send(j["gid"], f"{self.tag(j)} query from {by} on {j['job']} - {j['item']}:\n{text}",
                           mentioned=[j.get("phone")], what="GROUP QUERY")
@@ -162,6 +166,14 @@ class Router:
         self.save()
 
     # ---------- the timed cycle (called every loop) ----------
+    def group_approved(self, gid, items, by, date):
+        """items: [(job, item, phone, name)] approved from one group message -> one post that tags every requester."""
+        if not items:
+            return
+        lines = [f"• {('@' + p) if p else (n or '')} *{job}* - {(item or '')[:70]}" for job, item, p, n in items]
+        self.send(gid, f"✅ Your request is *APPROVED* by {by} ({date}). Please proceed with PO:" + chr(10) + chr(10).join(lines),
+                  mentioned=[p for _, _, p, _ in items if p], what="GROUP APPROVED (from group)")
+
     def closed_in_group(self, job, by):
         """Approved in the group (Puja's "Approved" line) -> no reminder / escalation for that job any more."""
         j = self.st["jobs"].get(job)
@@ -217,7 +229,7 @@ class Router:
             if not num:
                 continue
             try:
-                msgs = self.r.evo.messages(jid, since)
+                msgs = self.r.evo.messages(jid, since) + self.r.evo.messages(f"{num}@s.whatsapp.net", since, "remoteJidAlt")
             except Exception as e:
                 self.r.log("REPLY READ FAILED", name, repr(e)[:100])
                 continue

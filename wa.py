@@ -23,11 +23,12 @@ class Evolution:
         r.raise_for_status()
         return r.json()
 
-    def messages(self, gid, since_ts):
-        """All messages of a group newer than since_ts, oldest first, simplified."""
+    def messages(self, gid, since_ts, field="remoteJid"):
+        """All messages of a chat newer than since_ts, oldest first, simplified.
+        field="remoteJidAlt" finds 1:1 messages that WhatsApp files under the person's LID (xxx@lid)."""
         out, seen, page = [], set(), 1
         while True:
-            data = self._post("/chat/findMessages", {"where": {"key": {"remoteJid": gid}}, "page": page, "offset": 50})
+            data = self._post("/chat/findMessages", {"where": {"key": {field: gid}}, "page": page, "offset": 50})
             box = data.get("messages", data) if isinstance(data, dict) else {"records": data}
             recs = box.get("records", [])
             older = False
