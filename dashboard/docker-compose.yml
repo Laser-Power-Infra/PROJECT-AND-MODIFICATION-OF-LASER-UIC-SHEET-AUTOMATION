@@ -1,0 +1,20 @@
+name: project-modification-dashboard
+# Project & Modification dashboard: worker (sheet -> Postgres mirror, read-only on the sheet) + web (Next.js).
+# Uses the shared infra Postgres on 192.168.1.190 (database "project-and-modification" is created by the worker).
+services:
+  pmd-worker:
+    build: { context: ., dockerfile: worker/Dockerfile }
+    container_name: pmd-worker
+    restart: unless-stopped
+    env_file: .env                      # PG_URL, PG_DB, SHEET_ID, SYNC_INTERVAL_MIN, ERP_URL
+    volumes:
+      - ./worker/secrets:/app/secrets   # token.json (same Google login as approval-sheet-sync)
+
+  pmd-web:
+    build: ./web
+    container_name: pmd-web
+    restart: unless-stopped
+    env_file: .env                      # DATABASE_URL, SHEET_ID
+    ports:
+      - "3070:3070"
+    depends_on: [pmd-worker]
