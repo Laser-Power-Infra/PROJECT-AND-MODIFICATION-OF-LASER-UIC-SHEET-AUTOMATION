@@ -64,9 +64,10 @@ def read_sheet(cfg):
     em = sh.get("'Equipment Master'!A1:F")
     master = [r + [""] * (6 - len(r)) for r in em[1:] if any(c.strip() for c in r)]
     dump = [r + [""] * (2 - len(r)) for r in sh.get("'ID DUMP'!A2:B") if r and r[0].strip()]
-    jobs = []
+    jobs, raw = [], []
     for tab, unit in JOB_TABS:
-        v = sh.get(f"'{tab}'!A1:H")
+        v = sh.get(f"'{tab}'!A1:AZ")
+        raw.append((tab, unit, v))
         hdr = [h.strip().upper() for h in v[0]]
         col = lambda name: hdr.index(name) if name in hdr else None
         ci, cn, cj, cd, cl = col("EQUIPMENT ID"), col("EQUIPMENT"), col("JOB NO"), col("DATE"), col("LOCATION")
@@ -74,13 +75,51 @@ def read_sheet(cfg):
             g = lambda c: r[c].strip() if c is not None and c < len(r) else ""
             if g(ci) or g(cn):
                 jobs.append((tab, unit, i, g(cj), g(cd), g(ci).upper(), g(cn), g(cl)))
-    return master, dump, jobs
+    log = sh.get("'WA SYNC LOG'!A1:L")
+    return master, dump, jobs, raw, log
+
+
+def num(x):
+    try:
+        return float(str(x).replace(",", "").replace("Rs", "").strip())
+    except ValueError:
+        return None
+
+
+def day(x):
+    import datetime as dt
+    for f in ("%d-%b-%y", "%d-%b-%Y", "%d-%B-%y", "%d-%B-%Y", "%d/%m/%Y", "%d-%m-%Y"):
+        try:
+            return dt.datetime.strptime(str(x).strip(), f).date()
+        except ValueError:
+            pass
+    return None
+
+
+def job_rows(raw):
+    """Every job row of the 4 job tabs: key columns typed + the whole row as JSON."""
+    out = []
+    for tab, unit, v in raw:
+        hdr = [h.strip() for h in v[0]]
+        for i, r in enumerate(v[1:], start=2):
+            d = {h: (r[k].strip() if k < len(r) else "") for k, h in enumerate(hdr) if h}
+            if not (d.get("DATE") or d.get("WORK DESCRIPTION (SHORT)")):   # blank rows carry a pre-filled JOB NO
+                continue
+            g = lambda *names: next((d[n] for n in names if d.get(n)), "")
+            out.append((tab, unit, i, g("JOB NO") or None, day(g("DATE")), g("DATE") or None,
+                        g("EQUIPMENT ID").upper() or None, g("EQUIPMENT") or None, norm(g("EQUIPMENT")),
+                        g("LOCATION") or None, g("WORK TYPE") or None, g("APPROVAL TYPE OF STORE ISSUE/PROJECT") or None,
+                        g("WORK DESCRIPTION (SHORT)") or None, g("ACCOUNT POSTING TYPE") or None, num(g("APPROVED VALUE")),
+                        g("APPROVAL OF MD SIR").upper() == "TRUE", day(g("APPROVAL DATE")),
+                        g("MATERIAL PO NO") or None, g("GRN NO") or None, g("NAME") or None, g("PROJECT STATUS") or None,
+                        Json(d)))
+    return out
 
 
 def main():
     cfg = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
     erp = cfg["erp"]["url"].rstrip("/")
-    master, dump, jobs = read_sheet(cfg)
+    master, dump, jobs, raw, synclog = read_sheet(cfg)
     fe = [r for r in requests.get(f"{erp}/feed_eqpt_master", params={"limit": 100000}, timeout=120).json() if r.get("EQPT_ID_NAME")]
     ia = requests.get(f"{erp}/input_api", params={"limit": 100000}, timeout=300).json()
 
@@ -199,6 +238,7 @@ def main():
     with con, con.cursor() as c:
         c.execute("""
         DROP VIEW IF EXISTS equipment_compare;
+        DROP VIEW IF EXISTS equipment_spend;
         DROP TABLE IF EXISTS erp_input_api_eqpt;
         CREATE TABLE IF NOT EXISTS sheet_equipment_master (eqpt_id text, eqpt_name text, plant text, location text,
             div_name text, return_required text, norm_name text, loaded_at timestamptz DEFAULT now());
@@ -245,6 +285,37 @@ def main():
                        ELSE 'IN BOTH' END AS result
         FROM equipment;
         """)
+        # ---- every job + the bot's log (for machine-wise spend, pending jobs, dashboards) ----
+        c.execute("""
+        DROP VIEW IF EXISTS equipment_spend;
+        DROP TABLE IF EXISTS sheet_jobs;
+        CREATE TABLE sheet_jobs (tab text, unit text, sheet_row int, job_no text, job_date date, job_date_text text,
+            eqpt_id text, eqpt_name text, norm_name text, location text, work_type text, approval_type text,
+            work_description text, account_posting text, approved_value numeric, md_approved bool, approval_date date,
+            material_po_no text, grn_no text, requester text, project_status text, row jsonb,
+            loaded_at timestamptz DEFAULT now());
+        DROP TABLE IF EXISTS wa_sync_log;
+        CREATE TABLE wa_sync_log (logged_at text, grp text, unit text, sender text, action text, tab text, sheet_row text,
+            job_no text, value text, summary text, check_note text, msg_ids text, loaded_at timestamptz DEFAULT now());
+        """)
+        execute_values(c, """INSERT INTO sheet_jobs (tab,unit,sheet_row,job_no,job_date,job_date_text,eqpt_id,eqpt_name,norm_name,
+            location,work_type,approval_type,work_description,account_posting,approved_value,md_approved,approval_date,
+            material_po_no,grn_no,requester,project_status,row) VALUES %s""", job_rows(raw), page_size=1000)
+        if len(synclog) > 1:
+            execute_values(c, "INSERT INTO wa_sync_log (logged_at,grp,unit,sender,action,tab,sheet_row,job_no,value,summary,check_note,msg_ids) VALUES %s",
+                           [tuple((r + [""] * 12)[:12]) for r in synclog[1:]])
+        c.execute("""
+        CREATE VIEW equipment_spend AS
+        SELECT e.eqpt_id, e.eqpt_name, e.plant, e.erp_status,
+               count(j.*) AS jobs, sum(j.approved_value) AS total_value,
+               sum(j.approved_value) FILTER (WHERE j.job_date >= current_date - 365) AS value_last_12m,
+               count(j.*) FILTER (WHERE j.work_type ILIKE '%%REPAIR%%' OR j.approval_type ILIKE '%%REPAIR%%') AS repair_jobs,
+               max(j.job_date) AS last_job_date
+        FROM equipment e JOIN sheet_jobs j ON (j.eqpt_id = e.eqpt_id OR (j.eqpt_id IS NULL AND j.norm_name = e.norm_name))
+        GROUP BY 1,2,3,4;
+        """)
+        c.execute("SELECT count(*), count(*) FILTER (WHERE NOT md_approved), round(sum(approved_value)) FROM sheet_jobs")
+        print("jobs / not approved / total value:", c.fetchone())
         c.execute("SELECT result, count(*) FROM equipment_compare GROUP BY 1 ORDER BY 2 DESC")
         for r in c.fetchall():
             print(f"{r[1]:5}  {r[0]}")
