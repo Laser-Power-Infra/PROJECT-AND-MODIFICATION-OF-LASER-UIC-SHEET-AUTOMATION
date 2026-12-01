@@ -24,6 +24,15 @@ def evolution_key():
     raise RuntimeError("EVOLUTION_API_KEY missing")
 
 
+def ai_key():
+    """secrets/key.txt (or ANTHROPIC_API_KEY / GEMINI_API_KEY env). A key starting sk-ant- means Claude, else Gemini."""
+    if os.getenv("ANTHROPIC_API_KEY"):
+        return os.environ["ANTHROPIC_API_KEY"].strip()
+    if os.getenv("GEMINI_API_KEY"):
+        return os.environ["GEMINI_API_KEY"].strip()
+    return (SECRETS / "key.txt").read_text().strip()
+
+
 def gemini_key():
     if os.getenv("GEMINI_API_KEY"):
         return os.environ["GEMINI_API_KEY"].strip()

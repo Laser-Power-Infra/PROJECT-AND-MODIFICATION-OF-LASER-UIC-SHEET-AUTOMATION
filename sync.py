@@ -5,6 +5,7 @@ python sync.py --once --dry    one run, print rows, write nothing, checkpoint no
 python sync.py                 loop every interval_minutes (Docker)
 """
 import datetime as dt
+import os
 import re
 import sys
 import time
@@ -689,7 +690,27 @@ def main():
             cfg = load_config()
         if once:
             break
+        nightly_equipment_db(cfg)
         time.sleep(cfg["interval_minutes"] * 60)
+
+
+def nightly_equipment_db(cfg):
+    """Once a day (config equipment_db_time, default 02:00): sheet + ERP equipment -> Postgres equipment_master.
+    Only reads the sheet. Skipped when no Postgres URL is configured (secrets/pg_url.txt or PG_URL)."""
+    from common import SECRETS
+    at = cfg.get("equipment_db_time", "02:00")
+    today = dt.date.today().isoformat()
+    if dt.datetime.now().strftime("%H:%M") < at or read_state("equipment_db.json", {}).get("day") == today:
+        return
+    if not (os.getenv("PG_URL") or (SECRETS / "pg_url.txt").exists()):
+        return
+    try:
+        import equipment_to_db
+        equipment_to_db.main()
+        write_state("equipment_db.json", {"day": today, "ok": True})
+    except Exception as e:
+        log("EQUIPMENT DB ERROR", repr(e)[:200])
+        write_state("equipment_db.json", {"day": today, "ok": False, "error": repr(e)[:300]})
 
 
 if __name__ == "__main__":

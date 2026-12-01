@@ -6,7 +6,7 @@ import time
 
 import requests
 
-from common import STATE, gemini_key
+from common import STATE, ai_key, gemini_key
 
 URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
@@ -101,6 +101,16 @@ def calls_today():
         return 0
 
 
+def cost_today():
+    start = time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))
+    try:
+        with (STATE / "gemini_usage.jsonl").open(encoding="utf-8") as f:
+            rows = [json.loads(line) for line in f if line.strip()]
+        return sum(r.get("usd", 0) for r in rows if r["t"] >= start)
+    except FileNotFoundError:
+        return 0.0
+
+
 def extract(cfg, unit, group_name, bundle, media):
     """Cached: a bundle that is retried after an error is never sent to Gemini twice."""
     key = "|".join(m["id"] for m in bundle)
@@ -112,8 +122,14 @@ def extract(cfg, unit, group_name, bundle, media):
         return cache[key]
     limit = cfg["gemini"].get("max_calls_per_day", 150)
     if calls_today() >= limit:
-        raise LimitHit(f"Gemini daily limit {limit} reached - will continue tomorrow")
-    x = _extract(cfg, unit, group_name, bundle, media)
+        raise LimitHit(f"AI daily limit {limit} calls reached - will continue tomorrow")
+    usd = (cfg.get("claude") or {}).get("max_usd_per_day", 2.0)
+    if cost_today() >= usd:
+        raise LimitHit(f"AI daily limit ${usd} reached - will continue tomorrow")
+    if ai_key().startswith("sk-ant-"):
+        x = _extract_claude(cfg, unit, group_name, bundle, media)
+    else:
+        x = _extract(cfg, unit, group_name, bundle, media)
     cache[key] = x
     CACHE.write_text(json.dumps(dict(list(cache.items())[-500:])), encoding="utf-8")
     return x
@@ -162,6 +178,93 @@ def _extract(cfg, unit, group_name, bundle, media):
         except (json.JSONDecodeError, KeyError):
             continue
     raise BadAnswer(f"Gemini answer not valid JSON (finish {cand.get('finishReason')})")
+
+
+# ---------------- Claude ----------------
+IMAGE_TYPES = {"image/jpeg", "image/png", "image/gif", "image/webp"}
+
+
+def json_schema(g):
+    """Gemini schema -> JSON schema for Claude structured outputs (objects closed, every field required,
+    optional fields nullable)."""
+    t = g["type"].lower()
+    if t == "object":
+        props = {k: json_schema(v) for k, v in g["properties"].items()}
+        req = set(g.get("required", []))
+        for k in props:
+            if k not in req and "anyOf" not in props[k]:
+                props[k] = {"anyOf": [props[k], {"type": "null"}]}
+        return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
+    if t == "array":
+        return {"type": "array", "items": json_schema(g["items"])}
+    out = {"type": t}
+    if "enum" in g:
+        out["enum"] = g["enum"]
+    return {"anyOf": [out, {"type": "null"}]} if g.get("nullable") else out
+
+
+def _claude_call(client, cfg, model, effort, user_content, schema_):
+    c = cfg.get("claude") or {}
+    kw = dict(model=model, max_tokens=c.get("max_tokens", 8000), system=SYSTEM,
+              messages=[{"role": "user", "content": user_content}],
+              output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema_}})
+    if model.startswith(("claude-sonnet-5-5", "claude-opus-5-5")):   # refusal -> server-side fallback model
+        return client.beta.messages.create(betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kw)
+    return client.messages.create(**kw)
+
+
+def _extract_claude(cfg, unit, group_name, bundle, media):
+    """Cheap model first; the stronger model only when the cheap answer is shaky or the money is big."""
+    import anthropic
+    c = cfg.get("claude") or {}
+    client = anthropic.Anthropic(api_key=ai_key(), max_retries=4)
+    lines = []
+    for m in bundle:
+        t = m["text"] or (f"[{m['type']} {m['file']}]" if m["is_media"] else "")
+        q = f" (reply to: {m['quoted_text'][:150]})" if m["quoted_text"] else ""
+        lines.append(f"{m['date']} {m['push'] or m['sender']}: {t}{q}")
+    content = []
+    for mime, data in media:
+        mime = mime.split(";")[0].lower()
+        b64 = base64.b64encode(data).decode()
+        if mime in IMAGE_TYPES:
+            content.append({"type": "image", "source": {"type": "base64", "media_type": mime, "data": b64}})
+        elif mime == "application/pdf":
+            content.append({"type": "document", "source": {"type": "base64", "media_type": mime, "data": b64}})
+    content.append({"type": "text", "text": f"Group: {group_name} (unit {unit})" + chr(10) + "Messages:" + chr(10) + chr(10).join(lines)})
+    sch = json_schema(schema(cfg, unit))
+    price = c.get("price_usd_per_mtok", {})
+
+    def run(model, effort):
+        try:
+            r = _claude_call(client, cfg, model, effort, content, sch)
+        except anthropic.BadRequestError as e:
+            raise BadAnswer(f"Claude 400: {str(e.message)[:150]}")
+        p = price.get(model, [0, 0])
+        usd = (r.usage.input_tokens * p[0] + r.usage.output_tokens * p[1]) / 1e6
+        with (STATE / "gemini_usage.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": int(time.time()), "msg": bundle[0]["id"], "model": model, "in": r.usage.input_tokens,
+                                "out": r.usage.output_tokens, "usd": round(usd, 5), "end": r.stop_reason}) + chr(10))
+        if r.stop_reason in ("refusal", "max_tokens"):
+            return None
+        text = next((b.text for b in r.content if b.type == "text"), "")
+        try:
+            return finish(json.loads(text))
+        except (json.JSONDecodeError, KeyError, TypeError):
+            return None
+
+    x = run(c.get("model", "claude-haiku-5-5"), c.get("effort", "low"))
+    esc = c.get("escalate_model")
+    if esc:
+        e = c.get("escalate_if", {})
+        shaky = (x is None or (x.get("confidence") or 0) < e.get("confidence_below", 0.8)
+                 or (e.get("unsure", True) and x.get("unsure"))
+                 or (x.get("approved_value") or 0) >= e.get("value_above", 100000))
+        if shaky and (x is None or x.get("kind") == "new_request"):
+            x = run(esc, c.get("escalate_effort", "medium")) or x
+    if x is None:
+        raise BadAnswer("Claude answer not usable (refusal / cut / bad JSON)")
+    return x
 
 
 class BadAnswer(Exception):
