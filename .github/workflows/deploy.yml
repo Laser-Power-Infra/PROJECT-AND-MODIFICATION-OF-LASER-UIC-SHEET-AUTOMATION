@@ -86,8 +86,20 @@ jobs:
           New-Item -ItemType Directory -Force -Path "${{ env.DEPLOY_DIR }}/secrets", "${{ env.DEPLOY_DIR }}/state" | Out-Null
           Copy-Item -Path "docker-compose.yml" -Destination "${{ env.DEPLOY_DIR }}/docker-compose.yml" -Force
           Copy-Item -Path "config.json" -Destination "${{ env.DEPLOY_DIR }}/config.json" -Force
+
+          # one-time move: first CI deploy takes secrets/, state/, .env from the folder the bot was started from by hand
+          if (-not (Test-Path "${{ env.DEPLOY_DIR }}/secrets/token.json")) {
+            $old = docker ps -a --filter "name=^approval-sheet-sync$" --format "{{.Label \"com.docker.compose.project.working_dir\"}}"
+            if ($old -and (Test-Path "$old/secrets/token.json")) {
+              Write-Host "Moving secrets/state/.env from $old (old container stopped first so state does not change mid-copy)"
+              docker stop approval-sheet-sync | Out-Null
+              Copy-Item -Path "$old/secrets/*" -Destination "${{ env.DEPLOY_DIR }}/secrets/" -Force
+              Copy-Item -Path "$old/state/*" -Destination "${{ env.DEPLOY_DIR }}/state/" -Force -ErrorAction SilentlyContinue
+              if (Test-Path "$old/.env") { Copy-Item -Path "$old/.env" -Destination "${{ env.DEPLOY_DIR }}/.env" -Force }
+            }
+          }
           foreach ($f in "secrets/token.json", "secrets/credentials.json", "secrets/key.txt", "secrets/people.json", ".env") {
-            if (-not (Test-Path "${{ env.DEPLOY_DIR }}/$f")) { throw "Missing ${{ env.DEPLOY_DIR }}/$f on the server - copy it once by hand (it is never in git)" }
+            if (-not (Test-Path "${{ env.DEPLOY_DIR }}/$f")) { docker start approval-sheet-sync 2>$null | Out-Null; throw "Missing ${{ env.DEPLOY_DIR }}/$f on the server - copy it once by hand (it is never in git)" }
           }
           Write-Host "✅ Synced docker-compose.yml and config.json to ${{ env.DEPLOY_DIR }}"
 
