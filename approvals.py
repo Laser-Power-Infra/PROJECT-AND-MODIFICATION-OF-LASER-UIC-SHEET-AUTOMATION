@@ -65,7 +65,70 @@ class Router:
 
     def person(self, key):
         p = self.cfg.get(key) or {}
-        return p.get("name", key), str(p.get("number", ""))
+        num = str(p.get("number", "")) or (self.st.get("reviewer_phone", "") if key == "reviewer" else "")
+        if key == "reviewer" and not num and self.reviewer_lid() and not getattr(self, "_rev_looked", False):
+            self._rev_looked = True                       # once per run: her number from her own group messages
+            try:
+                for gid in self.r.cfg["groups"]:
+                    for m in self.r.evo.messages(gid, int(time.time()) - 15 * 86400):
+                        if m["sender"] == self.reviewer_lid() and m["phone"]:
+                            num = self.st["reviewer_phone"] = m["phone"]
+                    if num:
+                        break
+            except Exception as e:
+                self.r.log("REVIEWER NUMBER LOOKUP FAILED", repr(e)[:100])
+        return p.get("name", key), num
+
+    def reviewer_lid(self):
+        return str((self.cfg.get("reviewer") or {}).get("lid", ""))
+
+    # ---------- review by Puja ma'am (big value / AI not sure) ----------
+    def ask_review(self, g, b, x, value, why, flags, check, tab):
+        """Request not entered: send it to Puja ma'am with the reason; her OK on this message enters it."""
+        name, num = self.person("reviewer")
+        reasons = []
+        for w in why:
+            if w.startswith("value above"):
+                reasons.append(f"Amount is big ({w}) - needs your check before it goes for approval")
+            elif w.startswith("AI confidence"):
+                reasons.append(f"Bot is not sure it read the request/quote correctly ({w})")
+            else:
+                reasons.append(w)
+        if check:
+            reasons.append(f"Not clear: {check[:300]}")
+        stock = next((f for f in flags if f.startswith("STOCK")), "")
+        if stock:
+            reasons.append(stock[:300])
+        ref = b[0]["id"]
+        nl = "\n"
+        text = (f"*REVIEW NEEDED - not entered yet*{nl}"
+                f"*Why:*{nl}" + nl.join(f"- {r}" for r in reasons) + nl + nl +
+                f"Group: {g['name']}{nl}Requested by: {x.get('name') or b[0]['push']} ({b[0]['date']}){nl}"
+                f"Item: {x.get('work_description')} - {x.get('equipment') or ''}{nl}"
+                f"Amount: Rs {inr(value) if value else '-'} | Vendor: {x.get('vendor') or '-'}{nl}"
+                f"Details: {(x.get('details') or '')[:500]}{nl}{nl}"
+                f"Reply on THIS message: *OK* = enter job ({tab}) and send to {self.person('approver_l1')[0]} for approval | "
+                f"*REJECT* = drop it{nl}Ref: R-{ref}")
+        mid = self.send(num, text, what=f"REVIEW TO {name}")
+        if mid:
+            self.st["msgmap"][mid] = f"REVIEW:{ref}"
+        else:
+            self.r.log("REVIEW NOT SENT (no number for reviewer yet)", ref)
+        self.save()
+
+    def review_reply(self, ref, m, name):
+        d = classify(m["text"])
+        if d == "APPROVED":
+            res = self.r.enter_reviewed(ref, name)
+            self.send(m["chat"], f"Done: {res}", quoted_id=m["id"], what="REVIEW DONE") if m.get("chat") else None
+            act = f"REVIEW OK ({name}) -> {res}"
+        elif d == "REJECTED":
+            self.r.close_review(ref, f"REJECTED by {name}: {m['text'][:100]}")
+            act = f"REVIEW REJECTED ({name})"
+        else:
+            self.r.close_review(ref, f"PENDING REVIEW - {name}: {m['text'][:100]}")
+            act = f"REVIEW NOTE ({name})"
+        self.r.write_log({"name": f"{name} (1:1)", "unit": ""}, [m], act, summary=m["text"][:150])
 
     def sheet_link(self, tab, row):
         try:
@@ -217,7 +280,14 @@ class Router:
 
     def process_reply(self, lvl, m):
         """One approver 1:1 message from the queue. Raises on failure -> stays in the queue and is retried."""
-        name, _ = self.person(lvl)
+        name, num = self.person(lvl)
+        m = dict(m, chat=num)
+        ref = self.st["msgmap"].get(m["quoted"] or "") or ""
+        mt = re.search(r"Ref: R-(\w+)", m.get("quoted_text") or "")
+        if ref.startswith("REVIEW:") or mt:
+            return self.review_reply(ref[7:] if ref.startswith("REVIEW:") else mt.group(1), m, name)
+        if lvl == "reviewer":
+            return                                       # Puja ma'am's other chat with the bot: nothing to do
         job = self.st["msgmap"].get(m["quoted"] or "")
         if not (job and job in self.st["jobs"]):
             job = self.job_from_quote(m.get("quoted_text") or "")

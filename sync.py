@@ -279,6 +279,7 @@ class Runner:
             notes.append(f"{code} {ai.inr(have)} in store ({where})")
             if have >= q:
                 covered += 1
+                notes[-1] += f" -> ENOUGH IN STORE for {ai.inr(q)}, check before buying"
             else:
                 it["qty"], it["amount"], changed = q - have, None, True
                 it["note"] = ((it.get("note") or "") + f" BUY BALANCE {ai.inr(q - have)} (STOCK {ai.inr(have)})").strip()
@@ -440,7 +441,8 @@ class Runner:
         name = re.sub(r"\(?\+?[\d\s-]{10,}\)?", "", name or "").strip()
         return job, self.rowval(tab, row, "WORK DESCRIPTION (SHORT)"), phone, name
 
-    def handle(self, g, b):
+    def handle(self, g, b, reviewed=False):
+        """reviewed=True: Puja ma'am said OK on the review message -> enter even if big / unsure."""
         if all(m.get("from_me") for m in b):     # our own bot posts (approval / follow-up messages)
             return
         texts = " ".join(m["text"] for m in b)
@@ -448,6 +450,8 @@ class Runner:
         approver = b[0]["sender"] in self.cfg["approvers"] or b[0]["phone"] in self.cfg["approvers"]
 
         if approver:                       # approvals / "entered" notes: rules only, no Gemini
+            if b[0]["sender"] == self.router.reviewer_lid() and b[0]["phone"]:
+                self.router.st["reviewer_phone"] = b[0]["phone"]          # Puja ma'am's number for review messages
             if not self.handle_approval(g, b) and texts:
                 self.write_log(g, b, "NOTE (approver)", summary=texts[:200])
             return
@@ -500,7 +504,7 @@ class Runner:
             w = set(r.get("words") or [])
             ov = len(mine & w) / max(1, min(len(mine), len(w)))
             return bool(val and r.get("value") and abs(r["value"] - val) <= max(1, 0.01 * val) and ov >= 0.5)
-        dup = next((r for r in self.recent if same(r)), None)
+        dup = next((r for r in self.recent if same(r) and not (reviewed and r.get("job") == "review")), None)
         if dup:
             same = dup["unit"] == g["unit"]
             self.write_log(g, b, "DUPLICATE - SKIPPED" if same else f"ALSO IN {dup['unit']} GROUP - SKIPPED",
@@ -588,7 +592,7 @@ class Runner:
             why.append(f"AI confidence {conf:.2f}")
         if value and value > lim and cat != "CHILLER":
             why.append(f"value above Rs {ai.inr(lim)}")
-        if why and not store_issue:
+        if why and not store_issue and not reviewed:
             rt = t.get("review", "WA REVIEW QUEUE")
             rec = [dt.datetime.now().strftime("%d-%b-%y %H:%M"), g["name"], x.get("name") or b[0]["push"], tab,
                    ", ".join(why), b[0]["date"], x.get("equipment") or "LOCATION", x.get("work_description"),
@@ -600,6 +604,7 @@ class Runner:
                 self.sheet.ensure_tab(rt, REVIEW_HEADER)
                 self.sheet.append(rt, [rec])
             self.write_log(g, b, "REVIEW QUEUE (not entered)", rt, value=value, summary=x["summary"], check=", ".join(why))
+            self.router.ask_review(g, b, x, value, why, flags, check, tab)
             self.recent.append({"key": key, "unit": g["unit"], "ts": now, "value": val, "words": sorted(mine), "job": "review"})
             return
 
@@ -689,6 +694,37 @@ class Runner:
             log(f"WA SYNC LOG: {len(LOGGED_IDS)} msg ids already done")
         return LOGGED_IDS
 
+    def enter_reviewed(self, ref, by):
+        """Puja ma'am OK on a review message -> find the request (WA REVIEW QUEUE row with this msg id), enter it."""
+        rt = self.cfg["tabs"].get("review", "WA REVIEW QUEUE")
+        rows = self.sheet.get(f"'{rt}'!A1:P")
+        hdr = {h: i for i, h in enumerate(rows[0])}
+        idx = next((i for i, r in enumerate(rows) if i and len(r) > 15 and ref in r[15].split()), None)
+        if idx is None:
+            raise RuntimeError(f"review row for {ref} not found")
+        r = rows[idx]
+        status = r[hdr["Status"]] if len(r) > hdr["Status"] else ""
+        if not status.upper().startswith("PENDING"):
+            return status                                  # already done -> nothing twice
+        gid = next(k for k, v in self.cfg["groups"].items() if v["name"] == r[1])
+        ids = r[15].split()
+        msgs = [m for m in self.evo.messages(gid, int(time.time()) - 30 * 86400) if m["id"] in ids]
+        if not msgs:
+            raise RuntimeError(f"messages {ref} not found in WhatsApp")
+        self.handle(dict(self.cfg["groups"][gid], gid=gid), msgs, reviewed=True)
+        job = (self.jobs.get(msgs[0]["id"]) or {}).get("job", "")
+        new = f"ENTERED {job} (OK by {by})" if job else f"OK by {by} - see WA SYNC LOG"
+        if not DRY:
+            self.sheet.write_row(rt, idx + 1, {"Status": new})
+        return new
+
+    def close_review(self, ref, status):
+        rt = self.cfg["tabs"].get("review", "WA REVIEW QUEUE")
+        rows = self.sheet.get(f"'{rt}'!P1:P")
+        idx = next((i for i, r in enumerate(rows) if r and ref in r[0].split()), None)
+        if idx is not None and not DRY:
+            self.sheet.write_row(rt, idx + 1, {"Status": status})
+
     def intake(self, q):
         """Read groups + approver chats and put every new, settled request in the queue (oldest first)."""
         done = set(q["done"]) | {m["id"] for it in q["items"] for m in it["msgs"]} | \
@@ -707,7 +743,7 @@ class Runner:
                 added += 1
         if self.router.on:                       # approver 1:1 replies (Shambhu da / Sanjay ji)
             since = max(q["floor_replies"], q["last"].get("replies", 0) - self.OVERLAP)
-            for lvl in ("approver_l1", "approver_l2"):
+            for lvl in ("approver_l1", "approver_l2", "reviewer"):
                 name, num = self.router.person(lvl)
                 if not num:
                     continue

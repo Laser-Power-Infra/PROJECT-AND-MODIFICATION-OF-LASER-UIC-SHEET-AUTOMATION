@@ -149,7 +149,12 @@
     "awaiting_followup_hours": 24,
     "daily_summary_time": "19:00",
     "_people": "phone numbers live in secrets/people.json (not in git): approver_l1/approver_l2/md {name, number[, jid]}, alert_numbers []",
-    "alerts_enabled": true
+    "alerts_enabled": true,
+    "reviewer": {
+      "name": "Puja ma'am",
+      "lid": "178271627030629",
+      "_note": "big (> review.max_value) or AI-unsure requests go to her with the reason; her OK on that message enters the job + sends for approval. Number taken from her group messages (or reviewer.number)."
+    }
   },
   "claude": {
     "_note": "Used automatically when secrets/key.txt holds a Claude key (sk-ant-...). Cheap model first, escalate_model only for shaky / big-value requests. Daily caps: gemini.max_calls_per_day and max_usd_per_day.",
