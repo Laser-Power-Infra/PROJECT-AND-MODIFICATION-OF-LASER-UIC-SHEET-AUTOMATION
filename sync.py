@@ -657,6 +657,10 @@ class Runner:
             for b in ready:
                 try:
                     self.handle(g, b)
+                except ai.BudgetHit as e:
+                    log("AI PAUSED", str(e))
+                    self.router.budget_alert(str(e))
+                    break                          # waits here; continues when the month changes or the limit is raised
                 except Exception as e:
                     log("ERROR", g["name"], b[0]["id"], repr(e))
                     traceback.print_exc()

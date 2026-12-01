@@ -101,14 +101,36 @@ def calls_today():
         return 0
 
 
-def cost_today():
-    start = time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))
+def _usage_rows():
     try:
         with (STATE / "gemini_usage.jsonl").open(encoding="utf-8") as f:
-            rows = [json.loads(line) for line in f if line.strip()]
-        return sum(r.get("usd", 0) for r in rows if r["t"] >= start)
+            return [json.loads(line) for line in f if line.strip()]
     except FileNotFoundError:
-        return 0.0
+        return []
+
+
+def _usd(cfg, r):
+    """Logged cost, or priced from tokens for older Gemini rows that have no usd."""
+    if "usd" in r:
+        return r["usd"]
+    p = ((cfg or {}).get("claude") or {}).get("price_usd_per_mtok", {}).get(r.get("model") or "gemini-2.5-flash", [0.30, 2.50])
+    return ((r.get("in") or 0) * p[0] + (r.get("out") or 0) * p[1]) / 1e6
+
+
+def cost_today(cfg=None):
+    start = time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))
+    return sum(_usd(cfg, r) for r in _usage_rows() if r["t"] >= start)
+
+
+def cost_month_inr(cfg):
+    """AI spend of the current calendar month in rupees."""
+    start = time.mktime(time.localtime()[:2] + (1, 0, 0, 0, 0, 0, -1))
+    b = cfg.get("ai_budget") or {}
+    return sum(_usd(cfg, r) for r in _usage_rows() if r["t"] >= start) * b.get("usd_to_inr", 85)
+
+
+class BudgetHit(Exception):
+    """Monthly AI budget (rupees) used up - AI paused until next month or until the limit is raised."""
 
 
 def extract(cfg, unit, group_name, bundle, media):
@@ -123,8 +145,11 @@ def extract(cfg, unit, group_name, bundle, media):
     limit = cfg["gemini"].get("max_calls_per_day", 150)
     if calls_today() >= limit:
         raise LimitHit(f"AI daily limit {limit} calls reached - will continue tomorrow")
+    b = cfg.get("ai_budget") or {}
+    if b.get("monthly_inr") and cost_month_inr(cfg) >= b["monthly_inr"]:
+        raise BudgetHit(f"AI paused: this month's AI cost Rs {cost_month_inr(cfg):.0f} reached the limit Rs {b['monthly_inr']}")
     usd = (cfg.get("claude") or {}).get("max_usd_per_day", 2.0)
-    if cost_today() >= usd:
+    if cost_today(cfg) >= usd:
         raise LimitHit(f"AI daily limit ${usd} reached - will continue tomorrow")
     if ai_key().startswith("sk-ant-"):
         x = _extract_claude(cfg, unit, group_name, bundle, media)
@@ -171,8 +196,11 @@ def _extract(cfg, unit, group_name, bundle, media):
         usage = res.get("usageMetadata", {})
         cand = res["candidates"][0]
         with (STATE / "gemini_usage.jsonl").open("a", encoding="utf-8") as f:
-            f.write(json.dumps({"t": int(time.time()), "msg": bundle[0]["id"], "in": usage.get("promptTokenCount"),
-                                "out": usage.get("candidatesTokenCount"), "end": cand.get("finishReason")}) + "\n")
+            row = {"t": int(time.time()), "msg": bundle[0]["id"], "model": model, "in": usage.get("promptTokenCount"),
+                   "out": (usage.get("candidatesTokenCount") or 0) + (usage.get("thoughtsTokenCount") or 0),
+                   "end": cand.get("finishReason")}
+            row["usd"] = round(_usd(cfg, row), 6)
+            f.write(json.dumps(row) + "\n")
         try:
             return finish(json.loads(cand["content"]["parts"][0]["text"]))
         except (json.JSONDecodeError, KeyError):

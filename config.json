@@ -176,7 +176,16 @@
       "claude-opus-5-5": [
         4.0,
         20.0
+      ],
+      "gemini-2.5-flash": [
+        0.3,
+        2.5
       ]
     }
+  },
+  "ai_budget": {
+    "_note": "AI (Gemini/Claude) spend per calendar month. When reached: AI paused, one WhatsApp to routing.alert_numbers (Minmoy), restarts next month.",
+    "monthly_inr": 200,
+    "usd_to_inr": 85
   }
 }

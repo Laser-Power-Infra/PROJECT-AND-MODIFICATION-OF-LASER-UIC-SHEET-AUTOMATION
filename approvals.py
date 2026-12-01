@@ -311,6 +311,25 @@ class Router:
             if self.send(md, txt, what="DAILY SUMMARY"):
                 self.st["last_daily"] = today
 
+    def budget_alert(self, text):
+        """AI budget used up -> one WhatsApp per month to the alert numbers (Minmoy), even when routing is off."""
+        month = time.strftime("%Y-%m")
+        if self.st.get("budget_alert_month") == month:
+            return
+        msg = (f"*AI budget limit reached* - {text}.\nAI reading of WhatsApp requests is PAUSED; "
+               f"messages wait and nothing is lost. It restarts on the 1st of next month, or raise "
+               f"ai_budget.monthly_inr in config.json and push.")
+        for n in self.cfg.get("alert_numbers") or []:
+            if self.r.dry:
+                self.r.log("WOULD SEND BUDGET ALERT", str(n)[-4:], msg[:120])
+                continue
+            try:
+                self.r.evo.send(str(n), msg)
+            except Exception as e:
+                self.r.log("BUDGET ALERT FAILED", repr(e)[:100])
+        self.st["budget_alert_month"] = month
+        self.save()
+
     def alert(self, text):
         """Failed step -> WhatsApp to the alert numbers (at most once an hour)."""
         if time.time() - self.st.get("last_alert", 0) < 3600:
