@@ -68,4 +68,4 @@ cd web && npm install && npm run dev              # http://localhost:3070
 
 Server: `docker compose up -d --build` (worker + web on :3070). Health: `GET /api/health` (503 if the last sheet sync is older than 30 min or failed).
 Put it behind Cloudflare Access like the other apps; the signed-in email (`cf-access-authenticated-user-email`) is recorded as the editor.
-- Deploy: `.github/workflows/dashboard.yml` (self-hosted runner, D:/project-modification-dashboard). 
+- Deploy: `.github/workflows/dashboard.yml` (self-hosted runner, D:/project-modification-dashboard).
