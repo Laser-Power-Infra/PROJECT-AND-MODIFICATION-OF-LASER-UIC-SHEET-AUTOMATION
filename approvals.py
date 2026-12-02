@@ -351,6 +351,16 @@ class Router:
         l1_name, l1 = self.person("approver_l1")
         l2_name, l2 = self.person("approver_l2")
         for j in self.st["jobs"].values():
+            due = j["status"] == "SENT_L1" and (now - j["l1_at"] >= esc_h * 3600 or
+                                                (not j.get("reminded_at") and now - j["l1_at"] >= rem_h * 3600))
+            if due:                    # approved by hand in the sheet meanwhile -> no reminder / escalation
+                try:
+                    self.r._rows.pop((j["tab"], j["row"]), None) if hasattr(self.r, "_rows") else None
+                    if str(self.r.rowval(j["tab"], j["row"], "APPROVAL OF MD SIR")).strip().upper() == "TRUE":
+                        j.update(status="APPROVED", decided_by="sheet", decided_at=now, decision_text="approved in sheet")
+                        continue
+                except Exception as e:
+                    self.r.log("SHEET CHECK FAILED", j["job"], repr(e)[:100])
             if j["status"] == "SENT_L1" and now - j["l1_at"] >= esc_h * 3600:
                 mid = self.send(l2, self.job_text(j) + f"\n(escalated: no reply from {l1_name} in {esc_h}h)", what=f"ESCALATE TO {l2_name}")
                 if mid:
