@@ -29,11 +29,12 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
-          $dst = "${{ env.DEPLOY_DIR }}"
+          $dst = "${{ env.DEPLOY_DIR }}" -replace '/', ''      # robocopy reads "/" as an option
+          $src = Join-Path (Get-Location) "dashboard"
           New-Item -ItemType Directory -Force -Path "$dst/worker/secrets" | Out-Null
           # code only: .env and secrets stay on the server
           Write-Host "1/3 copying code to $dst"
-          robocopy "dashboard" "$dst" /MIR /XD secrets node_modules .next __pycache__ /XF .env .env.local /NFL /NDL /NJH /NJS /NP
+          robocopy "$src" "$dst" /MIR /XD secrets node_modules .next __pycache__ /XF .env .env.local /NFL /NDL /NJH /NP
           if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
           $global:LASTEXITCODE = 0
           Write-Host "2/3 token.json"
