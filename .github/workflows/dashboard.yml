@@ -29,7 +29,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
-          $dst = "${{ env.DEPLOY_DIR }}" -replace '/', ''      # robocopy reads "/" as an option
+          $dst = [System.IO.Path]::GetFullPath("${{ env.DEPLOY_DIR }}")   # backslashes: robocopy reads "/" as an option
           $src = Join-Path (Get-Location) "dashboard"
           New-Item -ItemType Directory -Force -Path "$dst/worker/secrets" | Out-Null
           # code only: .env and secrets stay on the server
