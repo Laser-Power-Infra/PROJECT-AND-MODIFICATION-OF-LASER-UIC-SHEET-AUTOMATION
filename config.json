@@ -126,7 +126,11 @@
     "note": "AUTO from WhatsApp (approval-sheet-sync) - please verify"
   },
   "_note_timing": "Every interval_minutes the groups are checked. A request is written once its sender has been quiet for settle_minutes (so text + photos + PDF come together). start_date: messages before this are ignored (main sheet already has them).",
+  "reprocess_ids": ["AC7A943BE4E5C2E0DCB79A2B8906389C"],
+  "_note_reprocess": "msg ids wrongly skipped -> processed once more (no duplicate check). Each id runs only once (state/queue.json reprocessed).",
   "review": {
+    "enabled": false,
+    "_note_enabled": "false (2-Dec-26): no Puja review step - big / AI-unsure requests are entered and sent to Shambhu da with a CHECK line",
     "min_confidence": 0.8,
     "max_value": 1000000,
     "_note": "low AI confidence or value above max_value (not chiller) -> WA REVIEW QUEUE tab, not entered"

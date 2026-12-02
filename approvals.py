@@ -147,7 +147,8 @@ class Router:
                 f"Requested by: {j.get('requester') or '-'} ({j['date']})\n"
                 f"Last purchase: {j.get('last') or '-'} | Stock: {j.get('stock') or 'not checked (ERP not connected)'} | "
                 f"Suggestion: {j.get('suggestion') or '-'}\n"
-                f"Sheet: {j.get('link') or '-'}\n"
+                + (f"⚠ Check: {j['check']}\n" if j.get("check") else "") +
+                f"Sheet:{j.get('link') or '-'}\n"
                 f"Please reply on THIS message: Approved / Hold / Reject")
 
     # ---------- inputs from the sheet writer ----------

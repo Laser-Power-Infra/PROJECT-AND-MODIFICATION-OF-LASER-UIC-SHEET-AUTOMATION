@@ -443,8 +443,9 @@ class Runner:
         name = re.sub(r"\(?\+?[\d\s-]{10,}\)?", "", name or "").strip()
         return job, self.rowval(tab, row, "WORK DESCRIPTION (SHORT)"), phone, name
 
-    def handle(self, g, b, reviewed=False):
-        """reviewed=True: Puja ma'am said OK on the review message -> enter even if big / unsure."""
+    def handle(self, g, b, reviewed=False, force=False):
+        """reviewed=True: Puja ma'am said OK on the review message -> enter even if big / unsure.
+        force=True: re-run asked by hand (config reprocess_ids) -> no duplicate / already-in-sheet skip."""
         if all(m.get("from_me") for m in b):     # our own bot posts (approval / follow-up messages)
             return
         texts = " ".join(m["text"] for m in b)
@@ -506,7 +507,7 @@ class Runner:
             w = set(r.get("words") or [])
             ov = len(mine & w) / max(1, min(len(mine), len(w)))
             return bool(val and r.get("value") and abs(r["value"] - val) <= max(1, 0.01 * val) and ov >= 0.5)
-        dup = next((r for r in self.recent if same(r) and not (reviewed and r.get("job") == "review")), None)
+        dup = None if force else next((r for r in self.recent if same(r) and not (reviewed and r.get("job") == "review")), None)
         if dup:
             same = dup["unit"] == g["unit"]
             self.write_log(g, b, "DUPLICATE - SKIPPED" if same else f"ALSO IN {dup['unit']} GROUP - SKIPPED",
@@ -554,7 +555,7 @@ class Runner:
 
         store_only = store_issue and g["unit"] == "LASER"
         tab = t[g["unit"]]["store_issue" if store_only else "project"]
-        hit = self.already_in_sheet(tab, x)
+        hit = None if force else self.already_in_sheet(tab, x)
         if hit:
             self.write_log(g, b, "ALREADY IN SHEET - SKIPPED", tab, job=hit, value=value, summary=x["summary"])
             self.recent.append({"key": key, "unit": g["unit"], "ts": now, "value": val, "words": sorted(mine), "job": hit})
@@ -594,6 +595,9 @@ class Runner:
             why.append(f"AI confidence {conf:.2f}")
         if value and value > lim and cat != "CHILLER":
             why.append(f"value above Rs {ai.inr(lim)}")
+        if why and not self.cfg.get("review", {}).get("enabled", True):
+            flags.append("CHECK: " + ", ".join(why))       # review off (2-Dec): enter + send to Shambhu da with the reason
+            why = []
         if why and not store_issue and not reviewed:
             rt = t.get("review", "WA REVIEW QUEUE")
             rec = [dt.datetime.now().strftime("%d-%b-%y %H:%M"), g["name"], x.get("name") or b[0]["push"], tab,
@@ -657,6 +661,7 @@ class Runner:
                 "value": value, "vendor": (x.get("vendor") or "").upper(), "date": b[0]["date"],
                 "prio": "MOST_URGENT" if (prio == "MOST_URGENT" or cat == "CHILLER") else prio,
                 "last": last_txt, "suggestion": suggestion or ("CHECK" if check else ""),
+                "check": "; ".join([f[7:] for f in flags if f.startswith("CHECK: ")] + ([check[:200]] if check else [])),
                 "stock": (stock_txt + " - buy balance") if stock_txt else ("Nil" if self.erp.on else ""),
                 "codes": [item_code(it.get("code")) for it in x.get("items") or [] if item_code(it.get("code"))]}
         if not (auto and self.router.auto_approve(info, auto)):
@@ -758,10 +763,48 @@ class Runner:
                     q["items"].append({"kind": "reply", "lvl": lvl, "msgs": [m], "tries": 0, "added": int(time.time())})
                     q["last"]["replies"] = max(q["last"].get("replies", 0), m["ts"])
                     added += 1
+        added += self.reprocess(q)
         q["items"].sort(key=lambda it: it["msgs"][0]["ts"])
         if added:
             log(f"QUEUE +{added} (now {len(q['items'])} waiting)")
         self.save_queue(q)
+
+    def reprocess(self, q):
+        """config reprocess_ids: msg ids wrongly skipped -> queued once more (forced), each id only once."""
+        want = [i for i in self.cfg.get("reprocess_ids") or [] if i not in q.setdefault("reprocessed", [])]
+        if not want:
+            return 0
+        added = 0
+        for gid, g in self.cfg["groups"].items():
+            msgs = [m for m in self.evo.messages(gid, int(time.time()) - 10 * 86400) if not m["from_me"]]
+            for b in bundles_of(msgs, self.cfg["bundle_gap_minutes"]):
+                hit = [m["id"] for m in b if m["id"] in want]
+                if hit:
+                    q["items"].append({"kind": "bundle", "gid": gid, "msgs": b, "tries": 0, "added": int(time.time()), "force": True})
+                    q["reprocessed"] += hit
+                    want = [i for i in want if i not in hit]
+                    added += 1
+                    log("REPROCESS", gid, hit)
+        return added
+
+    def flush_reviews(self):
+        """review.enabled false: requests still PENDING REVIEW are entered and sent to the approver."""
+        if self.cfg.get("review", {}).get("enabled", True) or DRY:
+            return
+        rt = self.cfg["tabs"].get("review", "WA REVIEW QUEUE")
+        try:
+            rows = self.sheet.get(f"'{rt}'!A1:P")
+        except Exception:
+            return
+        if not rows:
+            return
+        st = rows[0].index("Status") if "Status" in rows[0] else 14
+        for r in rows[1:]:
+            if len(r) > 15 and len(r) > st and r[st].upper().startswith("PENDING") and r[15].split():
+                try:
+                    log("REVIEW OFF - ENTER", r[15].split()[0], self.enter_reviewed(r[15].split()[0], "auto - review off"))
+                except Exception as e:
+                    log("REVIEW FLUSH ERROR", r[15][:40], repr(e)[:150])
 
     def work(self, q):
         """Process the queue one item at a time; an item leaves the queue only after it succeeded."""
@@ -772,7 +815,8 @@ class Runner:
                 if it["kind"] == "reply":
                     self.router.process_reply(it["lvl"], b[0])
                 else:
-                    self.handle(dict(self.cfg["groups"][it["gid"]], gid=it["gid"]), b)
+                    self.handle(dict(self.cfg["groups"][it["gid"]], gid=it["gid"]), b, reviewed=it.get("force", False),
+                                force=it.get("force", False))
             except (ai.BudgetHit, ai.LimitHit) as e:
                 log("AI PAUSED", str(e))
                 if isinstance(e, ai.BudgetHit):
@@ -811,6 +855,10 @@ class Runner:
         q = self.load_queue()
         self.intake(q)
         self.work(q)
+        self.flush_reviews()
+        if not DRY:
+            write_state("jobs.json", self.jobs)
+            write_state("recent.json", self.recent)
         try:                                   # 95% of the monthly AI budget -> one reminder
             self.router.budget_warning()
         except Exception as e:
