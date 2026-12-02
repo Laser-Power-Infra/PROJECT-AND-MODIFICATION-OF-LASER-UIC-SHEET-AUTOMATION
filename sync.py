@@ -169,6 +169,8 @@ class Runner:
             except ValueError:
                 v = 0
             same_val = val and v and abs(v - val) <= max(1, 0.01 * val)
+            if val and v and not same_val:
+                continue        # both amounts known and different -> a new request (e.g. NANO DIE 3,53,280 vs 60,720)
             overlap = len(want & have) / max(1, min(len(want), len(have)))
             if (same_val and overlap >= 0.3) or overlap >= 0.7:
                 return g(r, job_h) or f"row {start + i}"
