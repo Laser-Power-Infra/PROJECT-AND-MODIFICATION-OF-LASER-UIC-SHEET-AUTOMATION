@@ -27,6 +27,8 @@ jobs:
 
       - name: Sync files and first-time secrets
         shell: powershell
+        env:
+          PG_URL_SECRET: ${{ secrets.PG_URL }}   # repo secret PG_URL = postgresql://USER:PASS@192.168.1.190:5432 (repo is public: never in code)
         run: |
           $ErrorActionPreference = "Stop"
           $dst = [System.IO.Path]::GetFullPath("${{ env.DEPLOY_DIR }}")   # backslashes: robocopy reads "/" as an option
@@ -48,15 +50,15 @@ jobs:
 
           Write-Host "3/3 .env"
           # .env: built once from the bot's PG_URL (same infra Postgres), then left alone
-          if (-not (Test-Path "$dst/.env")) {
-            # PG_URL from the bot's .env, else the bot's secrets/pg_url.txt (same fallback the bot uses)
-            $pg = $null
-            if (Test-Path "${{ env.BOT_DIR }}/.env") {
+          if ($env:PG_URL_SECRET -or -not (Test-Path "$dst/.env")) {
+            # PG_URL: GitHub secret, else the bot's .env, else the bot's secrets/pg_url.txt (same fallback the bot uses)
+            $pg = $env:PG_URL_SECRET
+            if (-not $pg -and (Test-Path "${{ env.BOT_DIR }}/.env")) {
               $line = Get-Content "${{ env.BOT_DIR }}/.env" | Where-Object { $_ -match '^\s*PG_URL\s*=' } | Select-Object -First 1
               if ($line) { $pg = ($line -split '=', 2)[1] }
             }
             if (-not $pg -and (Test-Path "${{ env.BOT_DIR }}/secrets/pg_url.txt")) { $pg = Get-Content "${{ env.BOT_DIR }}/secrets/pg_url.txt" -Raw }
-            if (-not $pg) { throw "PG_URL not found in bot .env or secrets/pg_url.txt - create $dst/.env by hand (see .env.example)" }
+            if (-not $pg) { throw "No Postgres URL: add repo secret PG_URL (Settings > Secrets and variables > Actions) and re-run" }
             $pg = $pg.Trim().Trim('"').Trim("'").TrimEnd('/')
             Write-Host "Postgres host: $(($pg -split '@')[-1])"
             @(
@@ -68,7 +70,7 @@ jobs:
               "ERP_URL=http://192.168.1.190:8090",
               "ERP_EVERY_HOURS=6"
             ) | Set-Content -Encoding ascii "$dst/.env"
-            Write-Host ".env created from the bot's PG_URL"
+            Write-Host ".env written"
           }
           Write-Host "files ready"
           exit 0
