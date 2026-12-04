@@ -101,6 +101,14 @@ def eq_key(s):
     return re.sub(r"[^A-Z0-9]", "", s)
 
 
+def eq_key(name):
+    """'SIOPLAS No-1' / 'SIOPLASS - 01' -> ('SIOPL', 1); 'SIOPLASS LINE 3' -> ('SIOPL', 3)."""
+    u = str(name or "").upper()
+    w = re.findall(r"[A-Z]{3,}", u)
+    n = re.findall(r"\d+", u)
+    return (w[0][:5] if w else "", int(n[-1]) if n else None)
+
+
 class Runner:
     def __init__(self):
         self.cfg = load_config()
@@ -152,7 +160,7 @@ class Runner:
         return self._jobidx.get(job.upper(), (None, None))
 
     def already_in_sheet(self, tab, x, header_row=1, desc_h="WORK DESCRIPTION (SHORT)", val_h="APPROVED VALUE",
-                         det_h="DETAILS OF JOB", job_h="JOB NO"):
+                         det_h="DETAILS OF JOB", job_h="JOB NO", eq_h="EQUIPMENT"):
         """Match against the last 80 filled rows (team still enters by hand). Returns job no / row or None."""
         hdr = self.sheet.headers(tab, header_row)
         end = self.sheet.next_row(tab, list(hdr)[0] if header_row != 1 else "DATE", header_row)
@@ -162,7 +170,11 @@ class Runner:
         g = lambda r, h: (r[hdr[h]] if h in hdr and hdr[h] < len(r) else "")
         want = words(x.get("work_description", "") + " " + x.get("details", ""))
         val = x.get("approved_value") or 0
+        mine_eq = eq_key(x.get("equipment"))
         for i, r in enumerate(rows):
+            other = eq_key(g(r, norm(eq_h)) if norm(eq_h) in hdr else "")
+            if mine_eq[0] and mine_eq[0] == other[0] and None not in (mine_eq[1], other[1]) and mine_eq[1] != other[1]:
+                continue        # same machine family, different number (SIOPLAS-1 vs SIOPLASS LINE 3) -> a new request
             have = words(g(r, desc_h) + " " + g(r, det_h))
             try:
                 v = float(str(g(r, val_h)).replace(",", "").replace("Rs", "").strip() or 0)
@@ -564,7 +576,8 @@ class Runner:
         civil_gap = cat == "CIVIL" and any(k in missing for k in ("photo", "drawing", "quotation"))      # R3
         if not store_issue and (value in (None, 0) or "rate" in missing or civil_gap):                # R2 / R3
             tab, hr = t["awaiting_rate"], t["awaiting_rate_header_row"]
-            hit = self.already_in_sheet(tab, x, hr, desc_h="ITEM", val_h="-", det_h="RATE / SUPPLIER", job_h="JOB NO (AFTER ENTRY)")
+            hit = self.already_in_sheet(tab, x, hr, desc_h="ITEM", val_h="-", det_h="RATE / SUPPLIER", job_h="JOB NO (AFTER ENTRY)",
+                                       eq_h="MACHINE")
             if hit:
                 self.write_log(g, b, "ALREADY IN AWAITING RATE", tab, job=hit, summary=x["summary"])
                 return
