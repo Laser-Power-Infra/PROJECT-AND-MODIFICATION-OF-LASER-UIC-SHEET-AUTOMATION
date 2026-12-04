@@ -297,6 +297,37 @@ class Runner:
                                    f"No approval needed, please collect from store.",
                          mentioned=[b[0]["phone"]], quoted_id=b[0]["id"], what="STORE ISSUE JOB")
 
+    def already_posted(self, g, b, x, job, value):
+        """Request matched a row already in the sheet (hand entry / earlier message): tell the requester the JOB no
+        in the group; not approved yet -> send that job to the approver (once)."""
+        if not str(job).upper().startswith("JOB"):
+            return
+        tab, row = self.locate_job(job)
+        if not tab:
+            return
+        rv = lambda h: str(self.rowval(tab, row, h) or "").strip()
+        item = " - ".join(v for v in (rv("WORK DESCRIPTION (SHORT)"), rv("EQUIPMENT")) if v)
+        amt = rv("APPROVED VALUE")
+        tag = f"@{b[0]['phone']}" if b[0]["phone"] else (x.get("name") or b[0]["push"])
+        head = (f"{tag} This request is already in the sheet as *{job}* - {item}"
+                f"{(' (Rs ' + amt + ')') if amt else ''}, entered {rv('DATE')}.")
+        if rv("APPROVAL OF MD SIR").upper() == "TRUE":
+            text = f"{head} It is *APPROVED* ({rv('APPROVAL DATE')}). Please proceed with PO."
+        else:
+            known = self.router.st["jobs"].get(job)
+            text = f"{head} Approval is pending" + (" - it is already with the approver." if known else " - now sent to the approver.")
+            if not known:
+                self.router.add_job({"job": job, "tab": tab, "row": row, "unit": g["unit"], "gid": g["gid"], "group": g["name"],
+                                     "phone": b[0]["phone"], "requester": x.get("name") or b[0]["push"],
+                                     "item": item or x.get("work_description") or "",
+                                     "value": float(amt.replace(",", "")) if amt.replace(",", "").replace(".", "").isdigit() else value,
+                                     "vendor": (x.get("vendor") or "").upper(), "date": rv("DATE") or b[0]["date"],
+                                     "prio": "NORMAL", "last": "", "suggestion": "", "stock": "",
+                                     "check": "re-asked in group, already in sheet (check equipment: "
+                                              f"request says {x.get('equipment') or '-'})", "codes": []})
+        text += " If this is a different job, please reply here."
+        self.router.send(g["gid"], text, mentioned=[b[0]["phone"]], quoted_id=b[0]["id"], what="ALREADY IN SHEET")
+
     def stock_available(self, g, b, x, stock_txt):
         """R4: everything is in store -> no purchase job; pick-up message in the group, row in the review queue."""
         names = ", ".join((it.get("item") or "")[:40] for it in x.get("items") or [])
@@ -443,9 +474,10 @@ class Runner:
         name = re.sub(r"\(?\+?[\d\s-]{10,}\)?", "", name or "").strip()
         return job, self.rowval(tab, row, "WORK DESCRIPTION (SHORT)"), phone, name
 
-    def handle(self, g, b, reviewed=False, force=False):
+    def handle(self, g, b, reviewed=False, force=False, renotify=False):
         """reviewed=True: Puja ma'am said OK on the review message -> enter even if big / unsure.
-        force=True: re-run asked by hand (config reprocess_ids) -> no duplicate / already-in-sheet skip."""
+        force=True: re-run asked by hand (config reprocess_ids) -> no duplicate / already-in-sheet skip.
+        renotify=True: (config renotify_ids) a request skipped as already-in-sheet -> run again so the JOB no is posted."""
         if all(m.get("from_me") for m in b):     # our own bot posts (approval / follow-up messages)
             return
         texts = " ".join(m["text"] for m in b)
@@ -507,7 +539,7 @@ class Runner:
             w = set(r.get("words") or [])
             ov = len(mine & w) / max(1, min(len(mine), len(w)))
             return bool(val and r.get("value") and abs(r["value"] - val) <= max(1, 0.01 * val) and ov >= 0.5)
-        dup = None if force else next((r for r in self.recent if same(r) and not (reviewed and r.get("job") == "review")), None)
+        dup = None if (force or renotify) else next((r for r in self.recent if same(r) and not (reviewed and r.get("job") == "review")), None)
         if dup:
             same = dup["unit"] == g["unit"]
             self.write_log(g, b, "DUPLICATE - SKIPPED" if same else f"ALSO IN {dup['unit']} GROUP - SKIPPED",
@@ -559,6 +591,7 @@ class Runner:
         if hit:
             self.write_log(g, b, "ALREADY IN SHEET - SKIPPED", tab, job=hit, value=value, summary=x["summary"])
             self.recent.append({"key": key, "unit": g["unit"], "ts": now, "value": val, "words": sorted(mine), "job": hit})
+            self.already_posted(g, b, x, hit, value)
             return
         # flags written in front of REMARKS
         flags = []
@@ -770,8 +803,10 @@ class Runner:
         self.save_queue(q)
 
     def reprocess(self, q):
-        """config reprocess_ids: msg ids wrongly skipped -> queued once more (forced), each id only once."""
-        want = [i for i in self.cfg.get("reprocess_ids") or [] if i not in q.setdefault("reprocessed", [])]
+        """config reprocess_ids: msg ids wrongly skipped -> queued once more (forced), each id only once.
+        config renotify_ids: msg ids skipped as already-in-sheet -> run once more only to post the JOB no."""
+        re_ids = [i for i in self.cfg.get("renotify_ids") or [] if i not in q.setdefault("reprocessed", [])]
+        want = [i for i in self.cfg.get("reprocess_ids") or [] if i not in q["reprocessed"]] + re_ids
         if not want:
             return 0
         added = 0
@@ -780,7 +815,9 @@ class Runner:
             for b in bundles_of(msgs, self.cfg["bundle_gap_minutes"]):
                 hit = [m["id"] for m in b if m["id"] in want]
                 if hit:
-                    q["items"].append({"kind": "bundle", "gid": gid, "msgs": b, "tries": 0, "added": int(time.time()), "force": True})
+                    renot = any(i in re_ids for i in hit)
+                    q["items"].append({"kind": "bundle", "gid": gid, "msgs": b, "tries": 0, "added": int(time.time()),
+                                       "force": not renot, "renotify": renot})
                     q["reprocessed"] += hit
                     want = [i for i in want if i not in hit]
                     added += 1
@@ -816,7 +853,7 @@ class Runner:
                     self.router.process_reply(it["lvl"], b[0])
                 else:
                     self.handle(dict(self.cfg["groups"][it["gid"]], gid=it["gid"]), b, reviewed=it.get("force", False),
-                                force=it.get("force", False))
+                                force=it.get("force", False), renotify=it.get("renotify", False))
             except (ai.BudgetHit, ai.LimitHit) as e:
                 log("AI PAUSED", str(e))
                 if isinstance(e, ai.BudgetHit):
