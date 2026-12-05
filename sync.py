@@ -907,6 +907,56 @@ class Runner:
                 except Exception as e:
                     log("REVIEW FLUSH ERROR", r[15][:40], repr(e)[:150])
 
+    def sweep_unapproved(self):
+        """Once a day (sweep.time): LASER + UIC job rows dated in the last sweep.days whose APPROVAL OF MD SIR is not
+        TRUE and that the bot never routed (hand entries) -> sent to the approver like a new job; then the normal
+        reminder / escalation / 5-day re-send applies. At most sweep.max_per_day, oldest first."""
+        sc = self.cfg.get("sweep") or {}
+        rs = self.router.st
+        today = dt.date.today().isoformat()
+        if not sc.get("enabled", True) or not self.router.on or rs.get("last_sweep") == today \
+                or dt.datetime.now().strftime("%H:%M") < sc.get("time", "10:00"):
+            return
+        since = dt.date.today() - dt.timedelta(days=sc.get("days", 30))
+        found = []
+        for unit in ("LASER", "UIC"):
+            tab = self.cfg["tabs"][unit]["project"]
+            hdr = self.sheet.headers(tab)
+            end = self.sheet.next_row(tab)
+            start = max(2, end - sc.get("rows_back", 400))
+            rows = self.sheet.get(f"'{tab}'!A{start}:AF{end}")
+            col = lambda r, h: (r[hdr[norm(h)]] if norm(h) in hdr and hdr[norm(h)] < len(r) else "").strip()
+            for i, r in enumerate(rows):
+                job, desc = col(r, "JOB NO").upper(), col(r, "WORK DESCRIPTION (SHORT)")
+                d = sheet_date(col(r, "DATE"))
+                if not JOB_RE.fullmatch(job) or not desc or not d or d < since or d < CLOSED_BEFORE:
+                    continue
+                if col(r, "APPROVAL OF MD SIR").upper() == "TRUE" or job in rs["jobs"]:
+                    continue
+                if col(r, "APPROVAL TYPE OF STORE ISSUE/PROJECT").upper().strip() == "STORE ISSUE":
+                    continue                                   # store issue needs no approval
+                amt = col(r, "APPROVED VALUE").replace(",", "")
+                found.append((d, {"job": job, "tab": tab, "row": start + i, "unit": unit, "gid": "", "group": "",
+                                  "phone": "", "requester": col(r, "NAME") or "-",
+                                  "item": " - ".join(v for v in (desc, col(r, "EQUIPMENT")) if v),
+                                  "value": float(amt) if re.fullmatch(r"\d+(\.\d+)?", amt) else "",
+                                  "vendor": "", "date": col(r, "DATE"), "prio": "NORMAL", "last": "", "suggestion": "",
+                                  "stock": "", "codes": [],
+                                  "check": f"entered by hand on {col(r, 'DATE')}, approval still pending (found by daily check)"}))
+        found.sort(key=lambda x: x[0])
+        cap = sc.get("max_per_day", 10)
+        for _, j in found[:cap]:
+            self.router.add_job(j)
+            log("SWEEP -> APPROVER", j["job"], j["tab"], j["row"])
+        rs["last_sweep"] = today
+        self.router.save()
+        if found:
+            g = {"name": "Daily unapproved check", "unit": ""}
+            b = [{"push": "bot", "phone": "", "sender": "bot", "id": ""}]
+            self.write_log(g, b, f"SWEEP: {min(len(found), cap)} of {len(found)} unapproved hand-entered jobs sent to approver",
+                           summary=", ".join(j["job"] for _, j in found[:cap])[:300],
+                           check=("rest tomorrow: " + ", ".join(j["job"] for _, j in found[cap:]))[:200] if len(found) > cap else "")
+
     def work(self, q):
         """Process the queue one item at a time; an item leaves the queue only after it succeeded."""
         while q["items"]:
@@ -968,6 +1018,10 @@ class Runner:
             self.fill_grn()
         except Exception as e:
             log("ERP GRN ERROR", repr(e)[:200])
+        try:                                   # daily: hand-entered jobs still unapproved -> approver
+            self.sweep_unapproved()
+        except Exception as e:
+            log("SWEEP ERROR", repr(e)[:200])
         try:                                   # approvals: send / replies / reminders / escalation / digests
             self.router.cycle()
         except Exception as e:

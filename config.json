@@ -128,6 +128,8 @@
   "_note_timing": "Every interval_minutes the groups are checked. A request is written once its sender has been quiet for settle_minutes (so text + photos + PDF come together). start_date: messages before this are ignored (main sheet already has them).",
   "renotify_ids": ["ACCA4213C22E222CD2F151B7A0A9635A", "AC53C639898DA53CB2AFF32BEEAFD1A7"],
   "reprocess_days": 20,
+  "sweep": {"enabled": true, "time": "10:00", "days": 30, "max_per_day": 10, "rows_back": 400,
+    "_note": "once a day after time: LASER + UIC job rows of the last days with APPROVAL OF MD SIR not TRUE that the bot never sent (hand entries) -> sent to approver_l1 (max_per_day, oldest first); then the normal reminder / escalation / resend_days apply"},
   "chase_days": 30,
   "chase_gap_hours": 12,
   "_note_chase": "requester writes 'approval pending' without a job no -> the quoted / their latest request in that group (last chase_days) is rechecked: JOB no + status posted, not approved -> sent to the approver; never entered -> run again. Once per chase_gap_hours per request.",
