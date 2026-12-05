@@ -140,11 +140,11 @@ class Router:
         return f"@{j['phone']}" if j.get("phone") else (j.get("requester") or "")
 
     def job_text(self, j):
-        urgent = "🔴 MOST URGENT\n" if j["prio"] == "MOST_URGENT" else ("URGENT\n" if j["prio"] == "URGENT" else "")
+        urgent = "🔴 MOST URGENT\n" if j.get("prio") == "MOST_URGENT" else ("URGENT\n" if j.get("prio") == "URGENT" else "")
         return (f"*APPROVAL REQUIRED*\n{urgent}Job No: {j['job']} | {j['unit']}\n"
                 f"Item: {j['item']}\n"
                 f"Amount: Rs {inr(j['value']) if j.get('value') else '-'} | Vendor: {j.get('vendor') or '-'}\n"
-                f"Requested by: {j.get('requester') or '-'} ({j['date']})\n"
+                f"Requested by: {j.get('requester') or '-'} ({j.get('date') or '-'})\n"
                 f"Last purchase: {j.get('last') or '-'} | Stock: {j.get('stock') or 'not checked (ERP not connected)'} | "
                 f"Suggestion: {j.get('suggestion') or '-'}\n"
                 + (f"⚠ Check: {j['check']}\n" if j.get("check") else "") +
@@ -371,6 +371,36 @@ class Router:
                 if self.send(l1, f"Reminder: {j['job']} pending {rem_h}h - please reply on this message: Approved / Hold / Reject",
                              quoted_id=j["l1_msg"], what="REMINDER"):
                     j["reminded_at"] = now
+        self.resend_stale(now, l1_name, l1)
+
+    def resend_stale(self, now, l1_name, l1):
+        """Still not approved after resend_days -> the full job message goes to the L1 approver again
+        (reminder style, his reply on it counts), then again every resend_days until decided."""
+        every = self.cfg.get("resend_days", 5) * 86400
+        if not every or not l1:
+            return
+        for j in self.st["jobs"].values():
+            last = j.get("resent_at") or j.get("l1_at")
+            if j["status"] not in OPEN or not last or now - last < every:
+                continue
+            try:
+                self.r._rows.pop((j["tab"], j["row"]), None) if hasattr(self.r, "_rows") else None
+                if str(self.r.rowval(j["tab"], j["row"], "APPROVAL OF MD SIR")).strip().upper() == "TRUE":
+                    j.update(status="APPROVED", decided_by="sheet", decided_at=now, decision_text="approved in sheet")
+                    continue
+            except Exception as e:
+                self.r.log("SHEET CHECK FAILED", j["job"], repr(e)[:100])
+                continue
+            days = int((now - (j.get("created") or j["l1_at"])) // 86400)
+            mid = self.send(l1, f"🔁 *REMINDER - pending {days} days, still not approved*\n" + self.job_text(j),
+                            what=f"RESEND {days}D")
+            if mid:
+                j["resent_at"] = now
+                j["resends"] = j.get("resends", 0) + 1
+                self.st["msgmap"][mid] = j["job"]
+                self.r.write_log({"name": f"{l1_name} (1:1)", "unit": j.get("unit", "")},
+                                 [{"push": "bot", "phone": "", "sender": "bot", "id": mid}], f"RESENT TO {l1_name} ({days} days pending)",
+                                 j["tab"], j["row"], j["job"], j.get("value", ""), (j.get("item") or "")[:150])
 
     def followups(self, now):
         """R2/R3: polite follow-up in the group every 24h until the AWAITING row status changes."""

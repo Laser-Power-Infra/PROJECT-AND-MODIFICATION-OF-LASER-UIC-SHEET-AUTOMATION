@@ -152,6 +152,8 @@
     },
     "reminder_hours": 12,
     "escalate_hours": 24,
+    "resend_days": 5,
+    "_note_resend": "not approved after resend_days -> full job message sent to approver_l1 again (reminder), repeated every resend_days; 0 = off",
     "awaiting_followup_hours": 24,
     "daily_summary_time": "19:00",
     "_people": "phone numbers live in secrets/people.json (not in git): approver_l1/approver_l2/md {name, number[, jid]}, alert_numbers []",
