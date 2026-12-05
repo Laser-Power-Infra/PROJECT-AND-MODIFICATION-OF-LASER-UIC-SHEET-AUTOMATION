@@ -26,6 +26,7 @@ APPROVAL_DATE_RE = re.compile(r"\((?:[\d/]+/)?(\d{1,2}-[A-Za-z]{3}-\d{2})\)")
 FILLER = set("urgent urgently approval approvals approve aproval pending panding pandig require required requires "
              "need needed please pls plz sir madam maam mam ma'am immediate immediately very kindly is for the of "
              "still waiting ok okay thanks thank you noted reminder".split())
+CHASE_RE = re.compile(r"\b(pend\w*|pand\w*|waiting|status|urgent\w*|approv\w*|aproval)\b", re.I)
 REVIEW_HEADER = ["Time", "Group", "Requested by", "Target tab", "Why review", "DATE", "EQUIPMENT", "WORK DESCRIPTION (SHORT)",
                  "APPROVED VALUE", "DETAILS OF JOB", "APPROVAL TYPE", "WORK TYPE", "ACCOUNT POSTING TYPE", "Flags / check",
                  "Status", "Msg ids"]
@@ -340,6 +341,54 @@ class Runner:
         text += " If this is a different job, please reply here."
         self.router.send(g["gid"], text, mentioned=[b[0]["phone"]], quoted_id=b[0]["id"], what="ALREADY IN SHEET")
 
+    def chase(self, g, b):
+        """Requester writes "approval pending" (no job no): find the request it is about - the quoted message,
+        else the sender's latest real request in this group (last chase_days) - and recheck it:
+        job known -> post JOB no + status in the group (not approved -> make sure it is with the approver);
+        never entered -> run the request again (already-in-sheet check, else new job)."""
+        m0 = b[0]
+        quoted = next((m["quoted"] for m in b if m.get("quoted")), None)
+        if quoted in self.jobs:
+            target = None
+            job = self.jobs[quoted]["job"]
+        else:
+            days = self.cfg.get("chase_days", 30)
+            try:
+                old = [m for m in self.evo.messages(g["gid"], int(time.time()) - days * 86400)
+                       if not m["from_me"] and m["ts"] < m0["ts"]]
+            except Exception as e:
+                log("CHASE FETCH FAILED", repr(e)[:120])
+                return
+            reqs = []
+            for ob in bundles_of(old, self.cfg["bundle_gap_minutes"]):
+                if quoted and any(m["id"] == quoted for m in ob):
+                    reqs = [ob]
+                    break
+                if ob[0]["sender"] != m0["sender"]:
+                    continue
+                t = " ".join(m["text"] for m in ob)
+                w = re.findall(r"[a-z']+", t.lower())
+                if any(m["is_media"] for m in ob) or JOB_RE.search(t) or (len(t) >= 20 and not all(x in FILLER for x in w)):
+                    reqs.append(ob)
+            if not reqs:
+                self.write_log(g, b, "CHASE - NO EARLIER REQUEST FOUND", summary=m0["text"][:150], check="CHECK")
+                return
+            target = reqs[-1]
+            job = next((self.jobs[m["id"]]["job"] for m in target if m["id"] in self.jobs), "")
+        chased = self.router.st.setdefault("chased", {})
+        tid = job or target[0]["id"]
+        if time.time() - chased.get(tid, 0) < self.cfg.get("chase_gap_hours", 12) * 3600:
+            self.write_log(g, b, "CHASE - ALREADY RECHECKED", job=job, summary=m0["text"][:150])
+            return
+        chased[tid] = time.time()
+        if job:
+            self.write_log(g, b, "CHASE - RECHECK", job=job, summary=m0["text"][:150])
+            self.already_posted(g, b, {"name": m0["push"]}, job, "")
+        else:
+            self.write_log(g, b, "CHASE - REQUEST RUN AGAIN", summary=" ".join(m["text"] for m in target)[:150],
+                           check="earlier request had no job: " + " ".join(m["id"] for m in target))
+            self.handle(g, target, renotify=True)
+
     def stock_available(self, g, b, x, stock_txt):
         """R4: everything is in store -> no purchase job; pick-up message in the group, row in the review queue."""
         names = ", ".join((it.get("item") or "")[:40] for it in x.get("items") or [])
@@ -504,7 +553,9 @@ class Runner:
             return
         ws = re.findall(r"[a-z']+", texts.lower())
         if not has_media and not JOB_RE.search(texts) and (len(texts) < 20 or all(w in FILLER for w in ws)):
-            return                         # "approval pending" reminders, ok / thanks / emoji
+            if CHASE_RE.search(texts) and not (force or renotify or reviewed):
+                self.chase(g, b)           # "approval pending" -> recheck the sender's earlier request
+            return                         # ok / thanks / emoji
 
         media, cap = [], self.cfg["gemini"]["max_media_per_request"]
         for m in b:
@@ -824,7 +875,7 @@ class Runner:
             return 0
         added = 0
         for gid, g in self.cfg["groups"].items():
-            msgs = [m for m in self.evo.messages(gid, int(time.time()) - 10 * 86400) if not m["from_me"]]
+            msgs = [m for m in self.evo.messages(gid, int(time.time()) - self.cfg.get("reprocess_days", 20) * 86400) if not m["from_me"]]
             for b in bundles_of(msgs, self.cfg["bundle_gap_minutes"]):
                 hit = [m["id"] for m in b if m["id"] in want]
                 if hit:
