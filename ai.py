@@ -170,7 +170,7 @@ def _extract(cfg, unit, group_name, bundle, media):
     parts = [{"text": f"Group: {group_name} (unit {unit})\nMessages:\n" + "\n".join(lines)}]
     for mime, data in media:
         if mime.startswith("text/"):          # Excel / CSV cost sheet already turned into text rows
-            parts.append({"text": "Attached cost sheet (Excel) content:" + chr(10) + data.decode("utf-8", "ignore")})
+            parts.append({"text": "Attached file content:" + chr(10) + data.decode("utf-8", "ignore")})
             continue
         parts.append({"inline_data": {"mime_type": mime.split(";")[0], "data": base64.b64encode(data).decode()}})
 
@@ -260,7 +260,7 @@ def _extract_claude(cfg, unit, group_name, bundle, media):
         elif mime == "application/pdf":
             content.append({"type": "document", "source": {"type": "base64", "media_type": mime, "data": b64}})
         elif mime.startswith("text/"):
-            content.append({"type": "text", "text": "Attached cost sheet (Excel) content:" + chr(10) + data.decode("utf-8", "ignore")})
+            content.append({"type": "text", "text": "Attached file content:" + chr(10) + data.decode("utf-8", "ignore")})
     content.append({"type": "text", "text": f"Group: {group_name} (unit {unit})" + chr(10) + "Messages:" + chr(10) + chr(10).join(lines)})
     sch = json_schema(schema(cfg, unit))
     price = c.get("price_usd_per_mtok", {})

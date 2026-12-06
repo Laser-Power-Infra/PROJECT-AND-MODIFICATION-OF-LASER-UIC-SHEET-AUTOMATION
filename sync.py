@@ -26,6 +26,10 @@ APPROVAL_DATE_RE = re.compile(r"\((?:[\d/]+/)?(\d{1,2}-[A-Za-z]{3}-\d{2})\)")
 FILLER = set("urgent urgently approval approvals approve aproval pending panding pandig require required requires "
              "need needed please pls plz sir madam maam mam ma'am immediate immediately very kindly is for the of "
              "still waiting ok okay thanks thank you noted reminder".split())
+ALREADY_RE = re.compile(r"\b(already|alredy|allready|attached|attach|attachment|shared|given|provided|mentioned|above|upar|"
+                        r"diya|dia|bheja|bhej|present|check again|recheck)\b|\b(in|on|see) (the )?(excel|sheet|pdf|file|doc|"
+                        r"document|quotation|quote|photo|image|attachment|xl|xls)\b|rate (is )?(in|there)", re.I)
+DIFFERENT_RE = re.compile(r"\b(different|another|new|separate|alag|dusra|doosra|naya|not same|other)\b", re.I)
 CHASE_RE = re.compile(r"\b(pend\w*|pand\w*|waiting|status|urgent\w*|approv\w*|aproval)\b", re.I)
 REVIEW_HEADER = ["Time", "Group", "Requested by", "Target tab", "Why review", "DATE", "EQUIPMENT", "WORK DESCRIPTION (SHORT)",
                  "APPROVED VALUE", "DETAILS OF JOB", "APPROVAL TYPE", "WORK TYPE", "ACCOUNT POSTING TYPE", "Flags / check",
@@ -65,66 +69,174 @@ def bundles_of(msgs, gap_min):
 
 
 GEMINI_MIME = {"application/pdf", "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"}
-EXT_MIME = {".pdf": "application/pdf", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
+EXT_MIME = {".pdf": "application/pdf", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
+            ".heic": "image/heic", ".heif": "image/heif", ".gif": "image/gif", ".bmp": "image/bmp", ".tif": "image/tiff",
+            ".tiff": "image/tiff", ".xlsx": "xlsx", ".xlsm": "xlsx", ".xls": "xls", ".csv": "text/csv", ".docx": "docx",
+            ".doc": "doc", ".pptx": "pptx", ".odt": "odf", ".ods": "odf", ".odp": "odf", ".rtf": "rtf", ".txt": "text/plain",
+            ".zip": "zip", ".htm": "text/html", ".html": "text/html", ".eml": "text/plain", ".json": "text/plain"}
+TEXT_LIMIT = 30000
 
 
-SHEET_MIME = {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.ms-excel",
-              "application/vnd.ms-excel.sheet.macroenabled.12", "text/csv", "application/csv"}
+def _rows(out, cells):
+    cells = ["" if v is None else (f"{v:g}" if isinstance(v, float) else str(v)) for v in cells]
+    if any(c.strip() for c in cells):
+        out.append(" | ".join(cells).rstrip(" |"))
 
 
-def sheet_text(mime, data, limit=30000):
-    """Excel / CSV cost sheet -> plain text rows (cell values, formulas as their saved results) for the AI."""
+def _xml_text(xml, para_tags=("</w:p>", "</a:p>", "</text:p>", "</text:h>"), row_tag=None):
+    """Office XML -> text: paragraphs on new lines, table cells joined with ' | '."""
+    s = xml.decode("utf-8", "ignore")
+    s = re.sub(r"(</w:p>\s*)?</w:tc>|(</text:p>\s*)?</table:table-cell>", " | ", s)
+    s = re.sub(r"</w:tr>|</table:table-row>", "\n", s)
+    for t in para_tags:
+        s = s.replace(t, "\n")
+    s = re.sub(r"<w:tab/>|<w:br/>", " ", s)
+    s = re.sub(r"<[^>]+>", "", s)
+    import html
+    s = html.unescape(s)
+    return "\n".join(l.strip(" |") for l in s.splitlines() if l.strip(" |"))
+
+
+def _ole_strings(data):
+    """Old binary .doc / unknown OLE file: readable UTF-16 and ASCII runs (rough, but rates / items come through)."""
+    u = re.findall(rb"(?:[\x20-\x7e]\x00){4,}", data)
+    a = re.findall(rb"[\x20-\x7e\r\n\t]{6,}", data)
+    txt = [x.decode("utf-16le", "ignore") for x in u] or [x.decode("latin-1") for x in a]
+    return "\n".join(t.strip() for t in txt if t.strip() and not re.fullmatch(r"[\W_]+", t.strip()))
+
+
+def file_text(kind, data):
+    """Text out of any office / text document; "" if nothing readable."""
     import io
+    import zipfile
     out = []
-    try:
-        if "csv" in mime:
-            out = [data.decode("utf-8", "ignore")]
-        elif data[:4] == b"PK\x03\x04":                       # xlsx / xlsm
-            import openpyxl
-            wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True, read_only=True)
-            for ws in wb.worksheets:
-                out.append(f"## Sheet: {ws.title}")
-                for r in ws.iter_rows(values_only=True):
-                    cells = ["" if v is None else (f"{v:g}" if isinstance(v, float) else str(v)) for v in r]
-                    if any(c.strip() for c in cells):
-                        out.append(" | ".join(cells).rstrip(" |"))
-        else:                                                  # old .xls
-            import xlrd
-            wb = xlrd.open_workbook(file_contents=data)
-            for ws in wb.sheets():
-                out.append(f"## Sheet: {ws.name}")
-                for i in range(ws.nrows):
-                    cells = [str(v) for v in ws.row_values(i)]
-                    if any(c.strip() for c in cells):
-                        out.append(" | ".join(cells).rstrip(" |"))
-    except Exception as e:
-        log("SHEET FILE NOT READ", mime, repr(e)[:120])
-        return ""
-    return "\n".join(out)[:limit]
+    if kind == "xlsx":
+        import openpyxl
+        wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True, read_only=True)
+        for ws in wb.worksheets:
+            out.append(f"## Sheet: {ws.title}")
+            for r in ws.iter_rows(values_only=True):
+                _rows(out, r)
+    elif kind == "xls":
+        import xlrd
+        wb = xlrd.open_workbook(file_contents=data)
+        for ws in wb.sheets():
+            out.append(f"## Sheet: {ws.name}")
+            for i in range(ws.nrows):
+                _rows(out, ws.row_values(i))
+    elif kind in ("docx", "pptx", "odf"):
+        z = zipfile.ZipFile(io.BytesIO(data))
+        names = z.namelist()
+        if kind == "docx":
+            parts = ["word/document.xml"] + sorted(n for n in names if re.match(r"word/(header|footer)\d*\.xml", n))
+        elif kind == "pptx":
+            parts = sorted((n for n in names if re.match(r"ppt/slides/slide\d+\.xml", n)),
+                           key=lambda n: int(re.findall(r"\d+", n)[-1]))
+        else:
+            parts = ["content.xml"]
+        for n in parts:
+            if n in names:
+                out.append(_xml_text(z.read(n)))
+    elif kind == "rtf":
+        s = data.decode("latin-1", "ignore")
+        s = re.sub(r"\\'([0-9a-f]{2})", lambda m: bytes.fromhex(m.group(1)).decode("latin-1"), s)
+        s = re.sub(r"\\(par|line|row)\b", "\n", s)
+        s = re.sub(r"\\cell\b", " | ", s)
+        s = re.sub(r"\\[a-z]+-?\d* ?|[{}]", "", s)
+        out.append(s)
+    elif kind == "doc":
+        out.append(_ole_strings(data))
+    elif kind == "text/html":
+        s = re.sub(r"(?s)<(script|style).*?</\1>", "", data.decode("utf-8", "ignore"))
+        out.append(re.sub(r"<[^>]+>", " ", s))
+    else:                                                    # txt / csv / json / eml
+        for enc in ("utf-8", "utf-16", "latin-1"):
+            try:
+                out.append(data.decode(enc))
+                break
+            except UnicodeDecodeError:
+                continue
+    return "\n".join(o for o in out if o).strip()[:TEXT_LIMIT]
 
 
-def usable_media(mime, data):
-    """Only what Gemini can read; a ZIP (WhatsApp photos zipped) is opened and its images/PDFs used."""
+def sniff(mime, data, name=""):
+    """What the file really is: WhatsApp often sends documents as application/octet-stream."""
+    import os
     mime = (mime or "").split(";")[0].lower()
-    if mime in GEMINI_MIME:
-        return [(mime, data)]
-    if mime in SHEET_MIME or (data[:4] == b"PK\x03\x04" and b"xl/" in data[:2000]):
-        txt = sheet_text(mime, data)
-        return [("text/plain", txt.encode("utf-8"))] if txt else []
-    if "zip" in mime:
+    ext = EXT_MIME.get(os.path.splitext((name or "").lower())[1])
+    head = data[:4000]
+    if data[:4] == b"%PDF":
+        return "application/pdf"
+    if data[:4] == b"PK\x03\x04":
         import io
-        import os
         import zipfile
         try:
-            z = zipfile.ZipFile(io.BytesIO(data))
+            names = zipfile.ZipFile(io.BytesIO(data)).namelist()
         except zipfile.BadZipFile:
-            return []
-        out = []
-        for n in sorted(z.namelist()):
-            t = EXT_MIME.get(os.path.splitext(n)[1].lower())
-            if t and z.getinfo(n).file_size < 15_000_000:
-                out.append((t, z.read(n)))
-        return out
+            return "zip"
+        if "word/document.xml" in names:
+            return "docx"
+        if any(n.startswith("xl/") for n in names):
+            return "xlsx"
+        if any(n.startswith("ppt/") for n in names):
+            return "pptx"
+        if "content.xml" in names and "mimetype" in names:
+            return "odf"
+        return "zip"
+    if data[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":       # old Office (OLE)
+        return "xls" if ext == "xls" or "excel" in mime else "doc"
+    if data[:5] == b"{\\rtf":
+        return "rtf"
+    if mime.startswith("image/") or ext and ext.startswith("image/"):
+        return mime if mime.startswith("image/") else ext
+    if "spreadsheetml" in mime:
+        return "xlsx"
+    if "wordprocessingml" in mime:
+        return "docx"
+    if "presentationml" in mime:
+        return "pptx"
+    if "ms-excel" in mime:
+        return "xls"
+    if "msword" in mime:
+        return "doc"
+    return ext or mime
+
+
+def usable_media(mime, data, name="", depth=0):
+    """Any attachment -> what the AI can read: PDFs / photos as they are (other image formats converted to PNG),
+    every document type (Word, Excel, PowerPoint, OpenOffice, RTF, text, CSV, HTML) as text, ZIPs opened."""
+    if not data:
+        return []
+    kind = sniff(mime, data, name)
+    label = f"File: {name}\n" if name else ""
+    try:
+        if kind in GEMINI_MIME:
+            return [(kind, data)]
+        if kind.startswith("image/"):                        # gif / bmp / tiff ... -> PNG
+            import io
+            from PIL import Image
+            im = Image.open(io.BytesIO(data))
+            im.seek(0)
+            buf = io.BytesIO()
+            im.convert("RGB").save(buf, "PNG")
+            return [("image/png", buf.getvalue())]
+        if kind == "zip":
+            if depth > 1:
+                return []
+            import io
+            import zipfile
+            z = zipfile.ZipFile(io.BytesIO(data))
+            out = []
+            for n in sorted(z.namelist()):
+                if not n.endswith("/") and z.getinfo(n).file_size < 15_000_000:
+                    out += usable_media("", z.read(n), n.split("/")[-1], depth + 1)
+            return out
+        txt = file_text(kind, data)
+        if txt:
+            return [("text/plain", (label + txt).encode("utf-8"))]
+        log("FILE EMPTY / NOT READABLE", name, kind)
+    except Exception as e:
+        log("FILE NOT READ", name, kind, repr(e)[:150])
     return []
 
 
@@ -379,29 +491,61 @@ class Runner:
         text += " If this is a different job, please reply here."
         self.router.send(g["gid"], text, mentioned=[b[0]["phone"]], quoted_id=b[0]["id"], what="ALREADY IN SHEET")
 
-    def rerun_quoted(self, g, b):
-        """Reply that quotes an earlier request which never got a job (e.g. "that is the rate in the Excel sheet"
-        under a request parked in AWAITING RATE) -> that request + this reply are run again together, once."""
-        qids = [m["quoted"] for m in b if m.get("quoted") and m["quoted"] not in self.jobs]
-        if not qids:
-            return False
-        done = self.router.st.setdefault("chased", {})
-        if any(f"reply:{q}" in done for q in qids):
+    def is_request(self, ob):
+        t = " ".join(m["text"] for m in ob)
+        w = re.findall(r"[a-z']+", t.lower())
+        if any(m["is_media"] for m in ob) or JOB_RE.search(t):
+            return True
+        return len(t) >= 40 and not all(x in FILLER for x in w) and not ALREADY_RE.search(t)
+
+    def recheck_reply(self, g, b):
+        """Requester says the info is already there ("rate is in the excel", "already attached", "upar diya hai"),
+        or replies to a bot message ("please share rate" / "already in the sheet as JOB..") -> the earlier request
+        (the quoted one, else the sender's latest request without a job) is checked again together with this
+        message, once. "Different / new job" under an "already in the sheet" reply -> entered as a new job."""
+        texts = " ".join(m["text"] for m in b)
+        qids = [m["quoted"] for m in b if m.get("quoted")]
+        if any(q in self.jobs for q in qids):
             return False
         try:
-            old = [m for m in self.evo.messages(g["gid"], int(time.time()) - self.cfg.get("chase_days", 30) * 86400)
-                   if not m["from_me"] and m["ts"] < b[0]["ts"]]
+            allm = self.evo.messages(g["gid"], int(time.time()) - self.cfg.get("chase_days", 30) * 86400)
         except Exception as e:
-            log("RERUN FETCH FAILED", repr(e)[:120])
+            log("RECHECK FETCH FAILED", repr(e)[:120])
             return False
-        target = next((ob for ob in bundles_of(old, self.cfg["bundle_gap_minutes"]) if any(m["id"] in qids for m in ob)), None)
-        if not target or any(m["id"] in self.jobs for m in target):
-            return False
+        byid = {m["id"]: m for m in allm}
+        force, want, to_bot = False, set(), False
         for q in qids:
-            done[f"reply:{q}"] = time.time()
-        self.write_log(g, b, "REPLY TO EARLIER REQUEST - RUN AGAIN", summary=b[0]["text"][:150],
+            qm = byid.get(q)
+            if not qm:
+                continue
+            if qm["from_me"]:
+                to_bot = True
+                if "already in the sheet" in qm["text"] and DIFFERENT_RE.search(texts):
+                    force = True                       # "this is a different job" -> new job, no same-request skip
+                if qm.get("quoted"):
+                    want.add(qm["quoted"])             # bot reply quoted the original request
+            else:
+                want.add(q)
+        if not (want or to_bot or ALREADY_RE.search(texts)):
+            return False
+        old = [m for m in allm if not m["from_me"] and m["ts"] < b[0]["ts"]]
+        bundles = bundles_of(old, self.cfg["bundle_gap_minutes"])
+        target = next((ob for ob in bundles if any(m["id"] in want for m in ob)), None) if want else None
+        if not target and not want:                    # no quote: the sender's latest request that has no job
+            reqs = [ob for ob in bundles if ob[0]["sender"] == b[0]["sender"] and self.is_request(ob)
+                    and not any(m["id"] in self.jobs for m in ob)]
+            target = reqs[-1] if reqs else None
+        if not target or (not force and any(m["id"] in self.jobs for m in target)):
+            return False
+        done = self.router.st.setdefault("chased", {})
+        key = f"recheck:{target[0]['id']}:{'new' if force else 'again'}"
+        if key in done:
+            return False
+        done[key] = time.time()
+        self.write_log(g, b, "RECHECK EARLIER REQUEST" + (" - AS NEW JOB" if force else ""), summary=texts[:150],
                        check="earlier request: " + " ".join(m["id"] for m in target))
-        self.handle(g, target + [m for m in b if m["id"] not in {t["id"] for t in target}], renotify=True)
+        ids = {m["id"] for m in target}
+        self.handle(g, target + [m for m in b if m["id"] not in ids], force=force, renotify=not force)
         return True
 
     def chase(self, g, b):
@@ -429,9 +573,7 @@ class Runner:
                     break
                 if ob[0]["sender"] != m0["sender"]:
                     continue
-                t = " ".join(m["text"] for m in ob)
-                w = re.findall(r"[a-z']+", t.lower())
-                if any(m["is_media"] for m in ob) or JOB_RE.search(t) or (len(t) >= 20 and not all(x in FILLER for x in w)):
+                if self.is_request(ob):
                     reqs.append(ob)
             if not reqs:
                 self.write_log(g, b, "CHASE - NO EARLIER REQUEST FOUND", summary=m0["text"][:150], check="CHECK")
@@ -615,6 +757,10 @@ class Runner:
                 self.write_log(g, b, "NOTE (approver)", summary=texts[:200])
             return
         ws = re.findall(r"[a-z']+", texts.lower())
+        says_present = ALREADY_RE.search(texts) or (DIFFERENT_RE.search(texts) and any(m.get("quoted") for m in b))
+        if not has_media and not JOB_RE.search(texts) and not (force or renotify or reviewed) and len(texts) < 250 \
+                and says_present and self.recheck_reply(g, b):
+            return                         # "rate already given / see the excel" -> earlier request checked again
         if not has_media and not JOB_RE.search(texts) and (len(texts) < 20 or all(w in FILLER for w in ws)):
             if CHASE_RE.search(texts) and not (force or renotify or reviewed):
                 self.chase(g, b)           # "approval pending" -> recheck the sender's earlier request
@@ -625,7 +771,7 @@ class Runner:
             if m["is_media"] and len(media) < cap:
                 got = self.evo.media(m["id"])
                 if got:
-                    media += usable_media(*got)[:cap - len(media)]
+                    media += usable_media(*got, name=m.get("file") or "")[:cap - len(media)]
         try:
             x = ai.extract(self.cfg, g["unit"], g["name"], b, media)
         except ai.BadAnswer as e:
@@ -640,7 +786,7 @@ class Runner:
         if x["kind"] == "update":
             job = x["job_no"] or next((self.jobs[m["quoted"]]["job"] for m in b if m["quoted"] in self.jobs), "")
             tab, row = self.locate_job(job) if job else (None, None)
-            if not row and not (force or renotify) and self.rerun_quoted(g, b):
+            if not row and not (force or renotify) and self.recheck_reply(g, b):
                 return
             if row and self.job_is_closed(tab, row):
                 self.write_log(g, b, "OLD JOB (before Apr-2025) - IGNORED", tab, row, job, summary=x["summary"])
