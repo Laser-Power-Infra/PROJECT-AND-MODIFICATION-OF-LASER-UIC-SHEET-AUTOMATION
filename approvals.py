@@ -205,8 +205,7 @@ class Router:
         if decision == "APPROVED":
             if not self.r.dry:
                 self.r.sheet.write_row(tab, row, {"APPROVAL OF MD SIR": True, "APPROVAL DATE": date}, mark=self.r.mark(g, b))
-            self.send(j["gid"], f"✅ {self.tag(j)} your request *{j['job']}* - {j['item']} is *APPROVED* by {by} ({date}). "
-                                f"Please proceed with PO.", mentioned=[j.get("phone")], what="GROUP APPROVED")
+            self.post_decision(j, decision, by, date, text)
             self.st["digest"].append(f"{j['job']} - {j['item'][:60]} - Rs {inr(j['value']) if j.get('value') else '-'} ({by})")
         else:
             if not self.r.dry and "REMARKS" in self.r.sheet.headers(tab):
@@ -214,13 +213,8 @@ class Router:
                 self.r._rows.pop((tab, row), None)
                 self.r.sheet.write_row(tab, row, {"REMARKS": (old + "\n" if old else "") + f"{date} {decision} by {by}: {text[:150]}"},
                                        mark=self.r.mark(g, b))
-            if decision in ("HOLD", "REJECTED"):
-                word = "put on *HOLD*" if decision == "HOLD" else "*REJECTED*"
-                self.send(j["gid"], f"{'⏸' if decision == 'HOLD' else '❌'} {self.tag(j)} your request *{j['job']}* - {j['item']} is {word} "
-                                    f"by {by} ({date}): {text[:150]}", mentioned=[j.get("phone")], what=f"GROUP {decision}")
-            if decision == "QUERY":
-                self.send(j["gid"], f"{self.tag(j)} query from {by} on {j['job']} - {j['item']}:\n{text}",
-                          mentioned=[j.get("phone")], what="GROUP QUERY")
+            if decision in ("HOLD", "REJECTED", "QUERY"):
+                self.post_decision(j, decision, by, date, text)
             self.st["digest"].append(f"{j['job']} - {decision} by {by}: {text[:80]}")
         # the other approver is told it is closed
         for lvl, msg in (("approver_l1", j.get("l1_msg")), ("approver_l2", j.get("l2_msg"))):
@@ -229,6 +223,81 @@ class Router:
                 self.send(num, f"{j['job']} is already {decision} by {by} - no action needed.", quoted_id=msg, what="CLOSED NOTE")
         self.r.write_log(g, b, f"DECISION {decision} ({by})", tab, row, j["job"], j.get("value", ""), text[:150])
         self.save()
+
+    # ---------- group post of a decision (never silently lost) ----------
+    def post_decision(self, j, decision, by, date, text=""):
+        """Approved / hold / reject / query -> the requester's group. Job without a group (hand entry found by the
+        daily sweep) -> the group message that mentions its JOB no is looked up first. Not sent -> retried each cycle."""
+        if not j.get("gid") and time.time() - j.get("origin_tried", 0) > 3600:
+            j["origin_tried"] = time.time()
+            self.find_origin(j)
+        if not j.get("gid"):
+            j["post_pending"] = [decision, by, date, text[:300]]
+            if not j.get("post_alerted"):
+                j["post_alerted"] = True
+                self.r.log("GROUP POST - NO GROUP", j["job"], decision)
+                self.alert(f"{j['job']} {decision} by {by} but its WhatsApp group was not found - please tell the requester by hand")
+            return ""
+        t = self.tag(j)
+        if decision == "APPROVED":
+            msg = f"✅ {t} your request *{j['job']}* - {j['item']} is *APPROVED* by {by} ({date}). Please proceed with PO."
+        elif decision in ("HOLD", "REJECTED"):
+            word = "put on *HOLD*" if decision == "HOLD" else "*REJECTED*"
+            msg = f"{'⏸' if decision == 'HOLD' else '❌'} {t} your request *{j['job']}* - {j['item']} is {word} by {by} ({date}): {text[:150]}"
+        else:
+            msg = f"{t} query from {by} on {j['job']} - {j['item']}:\n{text}"
+        mid = self.send(j["gid"], msg, mentioned=[j["phone"]] if j.get("phone") else None,
+                        quoted_id=j.get("origin_msg"), what=f"GROUP {decision}")
+        if mid:
+            j.pop("post_pending", None)
+            j["announced"] = decision
+        else:
+            j["post_pending"] = [decision, by, date, text[:300]]
+        return mid
+
+    def find_origin(self, j):
+        """gid / requester phone / message to quote for a job the bot did not create from a group message:
+        the latest group message (unit's groups, last 60 days) containing its JOB no - usually Puja's
+        "Entered for MD approval ... @requester JOB.." note; the @tagged person (else the sender) is the requester."""
+        if not hasattr(self, "_gmsgs"):
+            self._gmsgs = {}
+        since = int(time.time()) - 60 * 86400
+        for gid, g in self.r.cfg["groups"].items():
+            if g["unit"] != j.get("unit"):
+                continue
+            if gid not in self._gmsgs:
+                try:
+                    self._gmsgs[gid] = self.r.evo.messages(gid, since)
+                except Exception as e:
+                    self.r.log("ORIGIN FETCH FAILED", gid, repr(e)[:100])
+                    self._gmsgs[gid] = []
+            ms = self._gmsgs[gid]
+            hits = [m for m in ms if j["job"].upper() in (m.get("text") or "").upper() and not m.get("from_me")]
+            if not hits:
+                continue
+            m = hits[-1]
+            phones = {x["sender"]: x["phone"] for x in ms if x.get("sender") and x.get("phone")}
+            tagged = re.findall(r"@(\d{10,16})", m["text"])
+            lid = tagged[0] if tagged else ""
+            approver = m["sender"] == self.reviewer_lid() or m["sender"] in self.r.cfg.get("approvers", [])
+            phone = phones.get(lid, "") or ("" if (approver or lid) else m.get("phone", ""))
+            j.update(gid=gid, group=g["name"], origin_msg=m["id"], phone=j.get("phone") or phone)
+            if j.get("requester") in ("", "-", None) and not approver:
+                j["requester"] = m.get("push") or "-"
+            self.r.log("ORIGIN FOUND", j["job"], g["name"], m["id"])
+            return True
+        return False
+
+    def retry_posts(self, now):
+        """Decisions whose group post did not go out (no group / send failed), incl. jobs decided before this fix."""
+        for j in self.st["jobs"].values():
+            p = j.get("post_pending")
+            if not p and j["status"] in ("APPROVED", "HOLD", "REJECTED") and not j.get("gid") and not j.get("announced") \
+                    and j.get("decided_by") not in ("sheet", None) and now - j.get("decided_at", 0) < 3 * 86400:
+                p = [j["status"], j["decided_by"], time.strftime("%d-%b-%y", time.localtime(j["decided_at"])).lstrip("0"),
+                     j.get("decision_text", "")]
+            if p and self.post_decision(j, *p):
+                self.r.log("GROUP POST SENT (retry)", j["job"], p[0])
 
     # ---------- the timed cycle (called every loop) ----------
     def group_approved(self, gid, items, by, date):
@@ -260,6 +329,7 @@ class Router:
         if self.on and not self.r.dry:
             self.resend_dry()
         self.send_pending()
+        self.retry_posts(now)
         self.timers(now)
         self.followups(now)
         self.digests(now)

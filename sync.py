@@ -946,6 +946,10 @@ class Runner:
         found.sort(key=lambda x: x[0])
         cap = sc.get("max_per_day", 10)
         for _, j in found[:cap]:
+            try:                                       # group + requester from the "Entered for MD approval" note
+                self.router.find_origin(j)
+            except Exception as e:
+                log("ORIGIN ERROR", j["job"], repr(e)[:100])
             self.router.add_job(j)
             log("SWEEP -> APPROVER", j["job"], j["tab"], j["row"])
         rs["last_sweep"] = today
