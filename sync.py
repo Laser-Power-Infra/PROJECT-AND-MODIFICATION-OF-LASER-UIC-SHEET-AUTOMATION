@@ -68,11 +68,49 @@ GEMINI_MIME = {"application/pdf", "image/jpeg", "image/png", "image/webp", "imag
 EXT_MIME = {".pdf": "application/pdf", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
 
 
+SHEET_MIME = {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.ms-excel",
+              "application/vnd.ms-excel.sheet.macroenabled.12", "text/csv", "application/csv"}
+
+
+def sheet_text(mime, data, limit=30000):
+    """Excel / CSV cost sheet -> plain text rows (cell values, formulas as their saved results) for the AI."""
+    import io
+    out = []
+    try:
+        if "csv" in mime:
+            out = [data.decode("utf-8", "ignore")]
+        elif data[:4] == b"PK\x03\x04":                       # xlsx / xlsm
+            import openpyxl
+            wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True, read_only=True)
+            for ws in wb.worksheets:
+                out.append(f"## Sheet: {ws.title}")
+                for r in ws.iter_rows(values_only=True):
+                    cells = ["" if v is None else (f"{v:g}" if isinstance(v, float) else str(v)) for v in r]
+                    if any(c.strip() for c in cells):
+                        out.append(" | ".join(cells).rstrip(" |"))
+        else:                                                  # old .xls
+            import xlrd
+            wb = xlrd.open_workbook(file_contents=data)
+            for ws in wb.sheets():
+                out.append(f"## Sheet: {ws.name}")
+                for i in range(ws.nrows):
+                    cells = [str(v) for v in ws.row_values(i)]
+                    if any(c.strip() for c in cells):
+                        out.append(" | ".join(cells).rstrip(" |"))
+    except Exception as e:
+        log("SHEET FILE NOT READ", mime, repr(e)[:120])
+        return ""
+    return "\n".join(out)[:limit]
+
+
 def usable_media(mime, data):
     """Only what Gemini can read; a ZIP (WhatsApp photos zipped) is opened and its images/PDFs used."""
     mime = (mime or "").split(";")[0].lower()
     if mime in GEMINI_MIME:
         return [(mime, data)]
+    if mime in SHEET_MIME or (data[:4] == b"PK\x03\x04" and b"xl/" in data[:2000]):
+        txt = sheet_text(mime, data)
+        return [("text/plain", txt.encode("utf-8"))] if txt else []
     if "zip" in mime:
         import io
         import os
@@ -341,6 +379,31 @@ class Runner:
         text += " If this is a different job, please reply here."
         self.router.send(g["gid"], text, mentioned=[b[0]["phone"]], quoted_id=b[0]["id"], what="ALREADY IN SHEET")
 
+    def rerun_quoted(self, g, b):
+        """Reply that quotes an earlier request which never got a job (e.g. "that is the rate in the Excel sheet"
+        under a request parked in AWAITING RATE) -> that request + this reply are run again together, once."""
+        qids = [m["quoted"] for m in b if m.get("quoted") and m["quoted"] not in self.jobs]
+        if not qids:
+            return False
+        done = self.router.st.setdefault("chased", {})
+        if any(f"reply:{q}" in done for q in qids):
+            return False
+        try:
+            old = [m for m in self.evo.messages(g["gid"], int(time.time()) - self.cfg.get("chase_days", 30) * 86400)
+                   if not m["from_me"] and m["ts"] < b[0]["ts"]]
+        except Exception as e:
+            log("RERUN FETCH FAILED", repr(e)[:120])
+            return False
+        target = next((ob for ob in bundles_of(old, self.cfg["bundle_gap_minutes"]) if any(m["id"] in qids for m in ob)), None)
+        if not target or any(m["id"] in self.jobs for m in target):
+            return False
+        for q in qids:
+            done[f"reply:{q}"] = time.time()
+        self.write_log(g, b, "REPLY TO EARLIER REQUEST - RUN AGAIN", summary=b[0]["text"][:150],
+                       check="earlier request: " + " ".join(m["id"] for m in target))
+        self.handle(g, target + [m for m in b if m["id"] not in {t["id"] for t in target}], renotify=True)
+        return True
+
     def chase(self, g, b):
         """Requester writes "approval pending" (no job no): find the request it is about - the quoted message,
         else the sender's latest real request in this group (last chase_days) - and recheck it:
@@ -577,6 +640,8 @@ class Runner:
         if x["kind"] == "update":
             job = x["job_no"] or next((self.jobs[m["quoted"]]["job"] for m in b if m["quoted"] in self.jobs), "")
             tab, row = self.locate_job(job) if job else (None, None)
+            if not row and not (force or renotify) and self.rerun_quoted(g, b):
+                return
             if row and self.job_is_closed(tab, row):
                 self.write_log(g, b, "OLD JOB (before Apr-2025) - IGNORED", tab, row, job, summary=x["summary"])
                 return

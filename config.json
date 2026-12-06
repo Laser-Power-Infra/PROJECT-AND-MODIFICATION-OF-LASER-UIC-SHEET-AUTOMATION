@@ -134,7 +134,7 @@
   "chase_gap_hours": 12,
   "_note_chase": "requester writes 'approval pending' without a job no -> the quoted / their latest request in that group (last chase_days) is rechecked: JOB no + status posted, not approved -> sent to the approver; never entered -> run again. Once per chase_gap_hours per request.",
   "_note_renotify": "msg ids skipped as ALREADY IN SHEET -> run once more: posts the existing JOB no in the group (+ sends it for approval if not approved). Each id runs once.",
-  "reprocess_ids": ["AC7A943BE4E5C2E0DCB79A2B8906389C"],
+  "reprocess_ids": ["AC7A943BE4E5C2E0DCB79A2B8906389C", "ACB7E2EB35D557597F066A3C781511B8"],
   "_note_reprocess": "msg ids wrongly skipped -> processed once more (no duplicate check). Each id runs only once (state/queue.json reprocessed).",
   "review": {
     "enabled": false,
