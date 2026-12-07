@@ -10,6 +10,7 @@ import re
 import sys
 import time
 import traceback
+import zlib
 
 import ai
 from common import load_config, read_state, write_state
@@ -52,6 +53,12 @@ LOG_HEADER = ["Time", "Group", "Unit", "Sender", "Action", "Tab", "Row", "Job no
 
 DRY = "--dry" in sys.argv
 LOGGED_IDS = None        # msg ids in WA SYNC LOG, loaded once per process
+
+
+def office_note(m, text):
+    """An instruction for the AI added to a bundle (reprocess note / "new job" re-run); never sent anywhere."""
+    return dict(m, id=f"note-{zlib.crc32(text.encode()):08x}", text="NOTE FROM OFFICE: " + text, is_media=False, type="text",
+                file="", quoted="", quoted_text="", from_me=False)
 
 
 def log(*a):
@@ -545,7 +552,11 @@ class Runner:
         self.write_log(g, b, "RECHECK EARLIER REQUEST" + (" - AS NEW JOB" if force else ""), summary=texts[:150],
                        check="earlier request: " + " ".join(m["id"] for m in target))
         ids = {m["id"] for m in target}
-        self.handle(g, target + [m for m in b if m["id"] not in ids], force=force, renotify=not force)
+        extra = [dict(m, quoted_text="") if force else m for m in b if m["id"] not in ids]
+        if force:
+            extra.append(office_note(b[-1], "the requester says this is a NEW, separate request (not the job already "
+                                             "in the sheet). Treat it as kind new_request, not an update."))
+        self.handle(g, target + extra, force=force, renotify=not force)
         return True
 
     def chase(self, g, b):
@@ -783,6 +794,8 @@ class Runner:
         if x["kind"] == "other":           # logged so the msg id is "done" -> never sent to AI again
             self.write_log(g, b, "CHAT (no action)", summary=x.get("summary") or texts[:150])
             return
+        if x["kind"] == "update" and force and x.get("work_description") and x.get("approved_value"):
+            x["kind"] = "new_request"      # re-run asked as a NEW job -> never folded into the old job
         if x["kind"] == "update":
             job = x["job_no"] or next((self.jobs[m["quoted"]]["job"] for m in b if m["quoted"] in self.jobs), "")
             tab, row = self.locate_job(job) if job else (None, None)
@@ -1082,15 +1095,20 @@ class Runner:
         config renotify_ids: msg ids skipped as already-in-sheet -> run once more only to post the JOB no."""
         re_ids = [i for i in self.cfg.get("renotify_ids") or [] if i not in q.setdefault("reprocessed", [])]
         want = [i for i in self.cfg.get("reprocess_ids") or [] if i not in q["reprocessed"]] + re_ids
+        notes = self.cfg.get("reprocess_notes") or {}
         if not want:
             return 0
         added = 0
         for gid, g in self.cfg["groups"].items():
             msgs = [m for m in self.evo.messages(gid, int(time.time()) - self.cfg.get("reprocess_days", 20) * 86400) if not m["from_me"]]
             for b in bundles_of(msgs, self.cfg["bundle_gap_minutes"]):
-                hit = [m["id"] for m in b if m["id"] in want]
+                ids = {m["id"] for m in b}
+                hit = [w for w in want if w.split("#")[0] in ids]      # "ID#2": the same message re-run once more
                 if hit:
                     renot = any(i in re_ids for i in hit)
+                    note = " ".join(notes[k] for k in hit + [h.split("#")[0] for h in hit] if k in notes)
+                    if note:
+                        b = b + [office_note(b[-1], note)]
                     q["items"].append({"kind": "bundle", "gid": gid, "msgs": b, "tries": 0, "added": int(time.time()),
                                        "force": not renot, "renotify": renot})
                     q["reprocessed"] += hit
@@ -1172,6 +1190,65 @@ class Runner:
                            summary=", ".join(j["job"] for _, j in found[:cap])[:300],
                            check=("rest tomorrow: " + ", ".join(j["job"] for _, j in found[cap:]))[:200] if len(found) > cap else "")
 
+    def announce_approved(self):
+        """Every announce.every_minutes: LASER + UIC rows dated in the last announce.days with APPROVAL OF MD SIR TRUE
+        whose approval was never posted in the WhatsApp group (no bot post, no "Approved .. JOB.." line) -> posted
+        in the request's group, quoting the request and tagging the requester. Each job only once."""
+        ac = self.cfg.get("announce") or {}
+        rs = self.router.st
+        now = time.time()
+        if not ac.get("enabled", True) or not self.router.on or DRY                 or now - rs.get("last_announce", 0) < ac.get("every_minutes", 60) * 60:
+            return
+        rs["last_announce"] = now
+        done = rs.setdefault("announced", {})
+        since = dt.date.today() - dt.timedelta(days=ac.get("days", 20))
+        sent, cap = [], ac.get("max_per_run", 10)
+        for unit in ("LASER", "UIC"):
+            tab = self.cfg["tabs"][unit]["project"]
+            hdr = self.sheet.headers(tab)
+            end = self.sheet.next_row(tab)
+            start = max(2, end - 150)
+            rows = self.sheet.get(f"'{tab}'!A{start}:AF{end}")
+            col = lambda r, h: (r[hdr[norm(h)]] if norm(h) in hdr and hdr[norm(h)] < len(r) else "").strip()
+            for i, r in enumerate(rows):
+                job, desc = col(r, "JOB NO").upper(), col(r, "WORK DESCRIPTION (SHORT)")
+                d = sheet_date(col(r, "DATE"))
+                if not JOB_RE.fullmatch(job) or not desc or not d or d < since or job in done:
+                    continue
+                if col(r, "APPROVAL OF MD SIR").upper() != "TRUE":
+                    continue
+                if col(r, "APPROVAL TYPE OF STORE ISSUE/PROJECT").upper().strip() == "STORE ISSUE":
+                    continue
+                j = rs["jobs"].get(job)
+                if j and j.get("announced") == "APPROVED":
+                    done[job] = "bot"
+                    continue
+                if self.router.approval_in_group(job, unit):
+                    done[job] = "group"                # Puja / bot already told it
+                    continue
+                if len(sent) >= cap:
+                    continue
+                if not j:
+                    j = {"job": job, "tab": tab, "row": start + i, "unit": unit, "gid": "", "group": "", "phone": "",
+                         "requester": col(r, "NAME") or "-", "item": " - ".join(v for v in (desc, col(r, "EQUIPMENT")) if v),
+                         "status": "APPROVED", "decided_by": "sheet", "decided_at": now}
+                if not j.get("gid"):
+                    self.router.find_origin(j)
+                if not j.get("gid"):
+                    done[job] = "no group"             # request is older than the WhatsApp history / entered by hand only
+                    log("ANNOUNCE - NO GROUP", job)
+                    continue
+                by = j.get("decided_by") if j.get("decided_by") not in (None, "", "sheet") else ""
+                date = col(r, "APPROVAL DATE") or dt.date.today().strftime("%d-%b-%y")
+                if self.router.post_decision(j, "APPROVED", by, date):
+                    done[job] = "posted"
+                    j.pop("post_pending", None)
+                    sent.append(job)
+                    self.write_log({"name": j.get("group", ""), "unit": unit},
+                                   [{"push": "bot", "phone": "", "sender": "bot", "id": ""}],
+                                   "APPROVAL POSTED IN GROUP (was missing)", tab, start + i, job, summary=desc[:150])
+        self.router.save()
+
     def work(self, q):
         """Process the queue one item at a time; an item leaves the queue only after it succeeded."""
         while q["items"]:
@@ -1237,6 +1314,10 @@ class Runner:
             self.sweep_unapproved()
         except Exception as e:
             log("SWEEP ERROR", repr(e)[:200])
+        try:                                   # hourly: approved jobs (bot, Puja or ticked in the sheet) not yet told in the group
+            self.announce_approved()
+        except Exception as e:
+            log("ANNOUNCE ERROR", repr(e)[:200])
         try:                                   # approvals: send / replies / reminders / escalation / digests
             self.router.cycle()
         except Exception as e:

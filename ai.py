@@ -31,6 +31,10 @@ Rules for new_request (sheet style, ALL CAPS):
 - charges: freight/packing/installation lines with a rupee amount > 0.
 - less: total rupees to subtract (buy-back of old items, flat discount), else 0. Never put buy-back lines in items.
 - written_total: a handwritten/approved final amount on the quote (e.g. "53,000/-"), else null.
+- Internal cost estimate / budget sheet (e.g. an Excel with many cost lines, not a vendor quote): leave items empty, put its FINAL
+  grand total (the latest / revised sheet if there are several) in written_total, and do NOT list rate/quotation/vendor in missing.
+- "<weight> x <rate> per kg" (e.g. "273x95 per kg") means qty <weight> KG at rate <rate> per KG.
+- A message starting "NOTE FROM OFFICE:" is an instruction from the office about this request - follow it.
 - vendor: selected vendor name (add "- L1 OF n" if a comparison of n quotes is shown). terms: max 60 chars, e.g. "GST 18% EXTRA, FREIGHT INCL., 100% ADVANCE".
 - equipment: machine name as written (e.g. "EXTRUDER No-36", "SIOPLAS No-2", "FORKLIFT-28"); "LOCATION" if no machine.
 - location: shed/area if stated (e.g. "SHED-5", "POLYPARK", "KHARAGPUR"), else "".
@@ -135,7 +139,10 @@ class BudgetHit(Exception):
 
 def extract(cfg, unit, group_name, bundle, media):
     """Cached: a bundle that is retried after an error is never sent to Gemini twice."""
-    key = "|".join(m["id"] for m in bundle)
+    import hashlib                       # files / office notes are part of the key: a re-run with new reading is not served stale
+    sig = hashlib.sha1(("v2|" + "|".join(m.get("text") or "" for m in bundle) + "|" +
+                        "|".join(f"{mt}:{len(d)}" for mt, d in media)).encode("utf-8", "ignore")).hexdigest()[:12]
+    key = "|".join(m["id"] for m in bundle) + "#" + sig
     try:
         cache = json.loads(CACHE.read_text(encoding="utf-8"))
     except (FileNotFoundError, ValueError):
@@ -354,6 +361,12 @@ def finish(x):
         x.setdefault("unsure", []).append("handwritten rates on quote - verify")
     x["approved_value"] = round(total, 2) if ok and total > 0 else None
     wt = x.get("written_total")
+    if not x["approved_value"] and wt and not [it for it in x.get("items") or [] if it.get("rate") is not None]:
+        x["approved_value"] = round(wt, 2)            # cost estimate / budget sheet: its grand total is the value
+        lines.insert(0, f"AS PER COST ESTIMATE / BUDGET - Rs {inr(wt)}")
+        x["details"] = chr(10).join(lines)
+        x["missing"] = [m for m in x.get("missing") or [] if m.lower() not in ("rate", "quotation", "vendor")]
+        x.setdefault("unsure", []).append("value = estimate total (no vendor quote)")
     if wt and x["approved_value"] and abs(wt - x["approved_value"]) > max(2, 0.01 * wt):
         x.setdefault("unsure", []).append(f"total: computed {inr(x['approved_value'])} vs written on quote {inr(wt)}")
     return x

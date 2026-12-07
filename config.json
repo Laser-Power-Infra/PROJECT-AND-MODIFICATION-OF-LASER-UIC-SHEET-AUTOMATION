@@ -126,15 +126,32 @@
     "note": "AUTO from WhatsApp (approval-sheet-sync) - please verify"
   },
   "_note_timing": "Every interval_minutes the groups are checked. A request is written once its sender has been quiet for settle_minutes (so text + photos + PDF come together). start_date: messages before this are ignored (main sheet already has them).",
-  "renotify_ids": ["ACCA4213C22E222CD2F151B7A0A9635A", "AC53C639898DA53CB2AFF32BEEAFD1A7"],
+  "renotify_ids": [
+    "ACCA4213C22E222CD2F151B7A0A9635A",
+    "AC53C639898DA53CB2AFF32BEEAFD1A7"
+  ],
   "reprocess_days": 20,
-  "sweep": {"enabled": true, "time": "10:00", "days": 30, "max_per_day": 10, "rows_back": 400,
-    "_note": "once a day after time: LASER + UIC job rows of the last days with APPROVAL OF MD SIR not TRUE that the bot never sent (hand entries) -> sent to approver_l1 (max_per_day, oldest first); then the normal reminder / escalation / resend_days apply"},
+  "sweep": {
+    "enabled": true,
+    "time": "10:00",
+    "days": 45,
+    "max_per_day": 10,
+    "rows_back": 400,
+    "_note": "once a day after time: LASER + UIC job rows of the last days with APPROVAL OF MD SIR not TRUE that the bot never sent (hand entries) -> sent to approver_l1 (max_per_day, oldest first); then the normal reminder / escalation / resend_days apply"
+  },
   "chase_days": 30,
   "chase_gap_hours": 12,
   "_note_chase": "requester writes 'approval pending' without a job no -> the quoted / their latest request in that group (last chase_days) is rechecked: JOB no + status posted, not approved -> sent to the approver; never entered -> run again. Once per chase_gap_hours per request.",
   "_note_renotify": "msg ids skipped as ALREADY IN SHEET -> run once more: posts the existing JOB no in the group (+ sends it for approval if not approved). Each id runs once.",
-  "reprocess_ids": ["AC7A943BE4E5C2E0DCB79A2B8906389C", "ACB7E2EB35D557597F066A3C781511B8"],
+  "reprocess_ids": [
+    "AC7A943BE4E5C2E0DCB79A2B8906389C",
+    "ACB7E2EB35D557597F066A3C781511B8",
+    "ACB7E2EB35D557597F066A3C781511B8#2",
+    "ACB29A1E7AEFB13BC8281524625F532E",
+    "AC70C8ED3EDFE2BBACEB4422211C2D06",
+    "3EB0DAEB3464BE9FCD700D",
+    "AC07C1FFCCD803A2566BF4D2E8561AA7"
+  ],
   "_note_reprocess": "msg ids wrongly skipped -> processed once more (no duplicate check). Each id runs only once (state/queue.json reprocessed).",
   "review": {
     "enabled": false,
@@ -207,5 +224,18 @@
     "monthly_inr": 200,
     "usd_to_inr": 85,
     "warn_percent": 95
+  },
+  "reprocess_notes": {
+    "_note": "msg id (or ID#n) -> instruction added for the AI when that message is re-run",
+    "AC70C8ED3EDFE2BBACEB4422211C2D06": "this is a SECOND, separate order of 1000 kg (requester confirmed 'SECOND order' on 30-Nov and 'new approval' on 7-Dec). It is a NEW request, not an update of JOB23-03122.",
+    "ACB7E2EB35D557597F066A3C781511B8#2": "the attached Excel is the cost estimate; its revised final total is the value to approve.",
+    "3EB0DAEB3464BE9FCD700D": "rate Rs 13,75,000 is valid only till end of November (requester marked it urgent on 28-Nov)."
+  },
+  "announce": {
+    "enabled": true,
+    "every_minutes": 60,
+    "days": 20,
+    "max_per_run": 10,
+    "_note": "every_minutes: job rows of the last days with APPROVAL OF MD SIR TRUE whose approval was never posted in the WhatsApp group (no bot post, no Puja 'Approved .. JOB..' line) are posted in the request's group (quote + @requester), each job once"
   }
 }

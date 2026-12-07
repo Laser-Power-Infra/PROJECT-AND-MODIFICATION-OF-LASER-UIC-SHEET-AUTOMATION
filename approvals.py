@@ -240,7 +240,8 @@ class Router:
             return ""
         t = self.tag(j)
         if decision == "APPROVED":
-            msg = f"✅ {t} your request *{j['job']}* - {j['item']} is *APPROVED* by {by} ({date}). Please proceed with PO."
+            who = f" by {by}" if by else ""
+            msg = f"✅ {t} your request *{j['job']}* - {j['item']} is *APPROVED*{who} ({date}). Please proceed with PO."
         elif decision in ("HOLD", "REJECTED"):
             word = "put on *HOLD*" if decision == "HOLD" else "*REJECTED*"
             msg = f"{'⏸' if decision == 'HOLD' else '❌'} {t} your request *{j['job']}* - {j['item']} is {word} by {by} ({date}): {text[:150]}"
@@ -259,23 +260,14 @@ class Router:
         """gid / requester phone / message to quote for a job the bot did not create from a group message:
         the latest group message (unit's groups, last 60 days) containing its JOB no - usually Puja's
         "Entered for MD approval ... @requester JOB.." note; the @tagged person (else the sender) is the requester."""
-        if not hasattr(self, "_gmsgs"):
-            self._gmsgs = {}
-        since = int(time.time()) - 60 * 86400
         for gid, g in self.r.cfg["groups"].items():
             if g["unit"] != j.get("unit"):
                 continue
-            if gid not in self._gmsgs:
-                try:
-                    self._gmsgs[gid] = self.r.evo.messages(gid, since)
-                except Exception as e:
-                    self.r.log("ORIGIN FETCH FAILED", gid, repr(e)[:100])
-                    self._gmsgs[gid] = []
-            ms = self._gmsgs[gid]
+            ms = self.group_msgs(gid)
             hits = [m for m in ms if j["job"].upper() in (m.get("text") or "").upper() and not m.get("from_me")]
             if not hits:
                 continue
-            m = hits[-1]
+            m = ([h for h in hits if re.search(r"@\d{10,16}", h["text"])] or hits)[-1]   # prefer the note that tags the requester
             phones = {x["sender"]: x["phone"] for x in ms if x.get("sender") and x.get("phone")}
             tagged = re.findall(r"@(\d{10,16})", m["text"])
             lid = tagged[0] if tagged else ""
@@ -286,6 +278,33 @@ class Router:
                 j["requester"] = m.get("push") or "-"
             self.r.log("ORIGIN FOUND", j["job"], g["name"], m["id"])
             return True
+        return False
+
+    def group_msgs(self, gid):
+        """Last 60 days of a group (bot posts included), cached for 20 min."""
+        if not hasattr(self, "_gmsgs"):
+            self._gmsgs = {}
+        at, ms = self._gmsgs.get(gid, (0, None))
+        if ms is None or time.time() - at > 1200:
+            try:
+                ms = self.r.evo.messages(gid, int(time.time()) - 60 * 86400)
+            except Exception as e:
+                self.r.log("GROUP FETCH FAILED", gid, repr(e)[:100])
+                raise
+            self._gmsgs[gid] = (time.time(), ms)
+        return ms
+
+    def approval_in_group(self, job, unit):
+        """True if any message in the unit's groups already tells this job is approved (bot post or Puja's
+        "Approved ... JOB.." line)."""
+        for gid, g in self.r.cfg["groups"].items():
+            if g["unit"] != unit:
+                continue
+            for m in self.group_msgs(gid):
+                t = (m.get("text") or "").upper()
+                if job.upper() in t and "APPROV" in t and not re.search(
+                        r"ENTERED FOR MD|ALREADY IN THE SHEET|APPROVAL REQUIRED|APPROVAL (IS )?PENDING|NOT APPROVED|STILL PENDING", t):
+                    return True
         return False
 
     def retry_posts(self, now):
