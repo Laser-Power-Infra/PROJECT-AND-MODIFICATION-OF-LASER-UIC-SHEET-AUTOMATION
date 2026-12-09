@@ -180,3 +180,32 @@ model job_action {
   @@index([row_id, done_at(sort: Desc)], map: "job_action_row")
   @@schema("core")
 }
+
+/// Dashboard login. role: admin (everything) | approver (Shambhu da: approve / not approved / move to MD sir)
+/// | md (MD sir: final approve / not approved) | viewer (read only). name = what WhatsApp messages show ("Shambhu da").
+model app_user {
+  id            Int           @id @default(autoincrement())
+  username      String        @unique
+  name          String
+  role          String        @default("viewer")
+  password_hash String
+  must_change   Boolean       @default(true)   /// first password is one-time: must be changed at first login
+  active        Boolean       @default(true)
+  created_at    DateTime      @default(now()) @db.Timestamptz(6)
+  last_login_at DateTime?     @db.Timestamptz(6)
+  sessions      app_session[]
+
+  @@schema("core")
+}
+
+model app_session {
+  id         BigInt   @id @default(autoincrement())
+  token_hash String   @unique
+  user_id    Int
+  expires_at DateTime @db.Timestamptz(6)
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+  user       app_user @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([user_id])
+  @@schema("core")
+}

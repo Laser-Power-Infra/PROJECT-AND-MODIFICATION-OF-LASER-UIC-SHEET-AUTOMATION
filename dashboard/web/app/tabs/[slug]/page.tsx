@@ -1,3 +1,4 @@
+import { pageUser } from "@/lib/auth";
 import { notFound } from "next/navigation";
 import DataGrid from "@/components/DataGrid";
 import Generic from "@/components/insights/Generic";
@@ -13,6 +14,7 @@ export const dynamic = "force-dynamic";
 const SHEET_URL = `https://docs.google.com/spreadsheets/d/${process.env.SHEET_ID || "1QDkqtsd8zgqj-RQxSOQ6YGVWa33THOCGwpYTFP-7u1w"}/edit`;
 
 export default async function TabPage({ params, searchParams }: { params: Promise<{ slug: string }>; searchParams: Promise<{ q?: string; stage?: string }> }) {
+  await pageUser();
   const { slug } = await params;
   const { q, stage } = await searchParams;
   const tab = await getTab(slug);

@@ -1,4 +1,5 @@
-import { handle, userOf } from "@/lib/http";
+import { requireUser } from "@/lib/auth";
+import { handle } from "@/lib/http";
 import { ACTIONS, doAction, jobHistory, type Action } from "@/lib/repo/board";
 import { HttpError } from "@/lib/repo/rows";
 
@@ -15,7 +16,7 @@ function rowId(id: string) {
 // GET  -> action / note history of the job
 export async function GET(_req: Request, { params }: Ctx) {
   const { id } = await params;
-  return handle(() => jobHistory(rowId(id)));
+  return handle(async () => { await requireUser(); return jobHistory(rowId(id)); });
 }
 
 // POST {action: APPROVED | NOT_APPROVED | TO_MD | RESET | NOTE, note}
@@ -24,6 +25,6 @@ export async function POST(req: Request, { params }: Ctx) {
   return handle(async () => {
     const b = (await req.json().catch(() => ({}))) as { action?: string; note?: string };
     if (!ACTIONS.includes(b.action as Action)) throw new HttpError(400, "Unknown action");
-    return doAction(rowId(id), b.action as Action, String(b.note ?? ""), userOf(req));
+    return doAction(rowId(id), b.action as Action, String(b.note ?? ""), await requireUser(["admin", "approver", "md"]));
   });
 }

@@ -294,6 +294,8 @@ class Router:
         users = (self.r.cfg.get("dashboard") or {}).get("users") or {}
         if who in users:
             return users[who]
+        if who and "@" not in who:                   # dashboard login name ("Shambhu da", "MD sir")
+            return who
         base = (who or "").split("@")[0].replace("_", ".").split(".")[0]
         return base.title() if base and base != "dashboard" else "Office"
 
@@ -476,7 +478,13 @@ class Router:
         job = self.st["msgmap"].get(m["quoted"] or "")
         if not (job and job in self.st["jobs"]):
             job = self.job_from_quote(m.get("quoted_text") or "")
-        if job and job in self.st["jobs"]:
+        if job and job in self.st["jobs"] and self.st["jobs"][job]["status"] == "WITH_MD" and lvl != "md":
+            # moved to MD sir: only MD sir's approval is final now
+            jj = self.st["jobs"][job]
+            self.send(num, f"{job} is with MD sir now - only his approval is final. Your reply was noted.", quoted_id=m["id"], what="WITH MD NOTE")
+            self.r.write_log({"name": f"{name} (1:1)", "unit": jj["unit"]}, [m], f"REPLY WHILE WITH MD SIR - NOT APPLIED", jj["tab"], jj["row"], job,
+                             summary=m["text"][:150])
+        elif job and job in self.st["jobs"]:
             self.decide(self.st["jobs"][job], classify(m["text"]), name, m["text"], m["date"], mid=m["id"])
         elif classify(m["text"]) == "APPROVED":
             # guide 6.2: a general "Approved" not on a job message approves nothing -> flag to MD

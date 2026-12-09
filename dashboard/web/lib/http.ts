@@ -1,13 +1,10 @@
 import { NextResponse } from "next/server";
+import { requireUser, type Role } from "@/lib/auth";
 import { HttpError } from "@/lib/repo/rows";
 
-/** Who is editing: Cloudflare Access puts the signed-in email in this header; local runs fall back to 'dashboard'. */
-export function userOf(req: Request): string {
-  return (
-    req.headers.get("cf-access-authenticated-user-email") ||
-    req.headers.get("x-forwarded-user") ||
-    "dashboard"
-  ).slice(0, 200);
+/** Who is editing: the signed-in dashboard user (its name, e.g. "Shambhu da"). Throws 401/403 when not allowed. */
+export async function userOf(_req: Request, roles: Role[] = ["admin", "approver", "md"]): Promise<string> {
+  return (await requireUser(roles)).name;
 }
 
 export function handle(fn: () => Promise<unknown>) {

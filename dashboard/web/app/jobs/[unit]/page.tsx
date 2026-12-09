@@ -1,3 +1,4 @@
+import { pageUser } from "@/lib/auth";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import Filters from "@/components/board/Filters";
@@ -21,6 +22,7 @@ const CARDS: { status: string; label: string; tone: string }[] = [
 ];
 
 export default async function UnitJobs({ params, searchParams }: { params: Promise<{ unit: string }>; searchParams: Promise<SP> }) {
+  const me = await pageUser();
   const { unit: slug } = await params;
   const sp = await searchParams;
   if (!(slug in UNITS)) notFound();
@@ -75,7 +77,7 @@ export default async function UnitJobs({ params, searchParams }: { params: Promi
 
       <Filters unit={slug} values={sp} opts={opts} />
 
-      <JobList rows={rows} />
+      <JobList rows={rows} role={me.role} />
 
       {pages > 1 ? (
         <div className="flex items-center justify-center gap-2 text-[13px]">

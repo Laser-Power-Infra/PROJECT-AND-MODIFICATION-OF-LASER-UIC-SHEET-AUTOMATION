@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
+import { LogoutButton } from "@/components/auth/AuthForm";
 
 type Item = { href: string; label: string; count?: number };
 type Group = { key: string; label: string; icon: string; items: Item[] };
@@ -17,7 +18,7 @@ const MORE: (Item & { icon: string })[] = [
 ];
 
 /** Sidebar: highlights the open page, search box for tabs, collapsible groups; slide-over on phones. */
-export default function SidebarNav({ groups }: { groups: Group[] }) {
+export default function SidebarNav({ groups, user }: { groups: Group[]; user: { name: string; role: string } }) {
   const path = usePathname();
   const [open, setOpen] = useState(false);
   const [find, setFind] = useState("");
@@ -86,6 +87,12 @@ export default function SidebarNav({ groups }: { groups: Group[] }) {
             );
           })}
         </nav> : null}
+        <div className="mt-6 border-t line pt-3 px-2 text-[12px]">
+          <div className="font-semibold">{user.name}</div>
+          <div className="mb-2 muted">{{ admin: "Admin", approver: "Approver", md: "MD sir – final approval", viewer: "View only" }[user.role] ?? user.role}
+            {" · "}<Link className="accent" href="/password">change password</Link></div>
+          <LogoutButton />
+        </div>
       </aside>
     </>
   );

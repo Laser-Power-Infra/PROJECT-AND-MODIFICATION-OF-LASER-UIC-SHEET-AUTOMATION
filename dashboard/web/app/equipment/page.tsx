@@ -1,3 +1,4 @@
+import { pageUser } from "@/lib/auth";
 import Link from "next/link";
 import { Card, Kpi, PageHeader } from "@/components/ui";
 import { inr, money } from "@/lib/format";
@@ -14,6 +15,7 @@ const FILTERS: [MachineFilter, string][] = [
 ];
 
 export default async function EquipmentPage({ searchParams }: { searchParams: Promise<{ q?: string; filter?: MachineFilter; sort?: string; page?: string; conflicts?: string }> }) {
+  await pageUser();
   const sp = await searchParams;
   const page = Number(sp.page || 1);
   const [{ rows, total }, s, conflicts] = await Promise.all([

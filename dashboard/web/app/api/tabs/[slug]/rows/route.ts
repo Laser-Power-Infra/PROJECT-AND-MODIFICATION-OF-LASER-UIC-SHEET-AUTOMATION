@@ -68,6 +68,6 @@ export async function POST(req: Request, { params }: Ctx) {
   const { slug } = await params;
   return handle(async () => {
     const body = (await req.json().catch(() => ({}))) as { values?: Record<string, string> };
-    return addRow(await tabOr404(slug), body.values ?? {}, userOf(req));
+    return addRow(await tabOr404(slug), body.values ?? {}, await userOf(req, ["admin"]));
   });
 }

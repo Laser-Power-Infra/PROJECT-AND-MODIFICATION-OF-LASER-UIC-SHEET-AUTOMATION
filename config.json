@@ -235,7 +235,7 @@
     "3EB0DAEB3464BE9FCD700D": "rate Rs 13,75,000 is valid only till end of November (requester marked it urgent on 28-Nov)."
   },
   "dashboard": {
-    "_note": "buttons on project.gmdalui.co.in (core.job_action): APPROVED -> sheet tick + group post, NOT_APPROVED -> REMARKS + group post, TO_MD -> job message to MD sir. users: login email -> name shown in WhatsApp",
+    "_note": "buttons on project.gmdalui.co.in (core.job_action): APPROVED -> sheet tick + group post, NOT_APPROVED -> REMARKS + group post, TO_MD -> job message ONLY to MD sir (group told after MD sir approves). The name in WhatsApp is the dashboard login's name (Shambhu da / MD sir); users maps old email logins -> name",
     "enabled": true,
     "users": {}
   },

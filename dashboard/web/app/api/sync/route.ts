@@ -11,7 +11,7 @@ export async function GET() {
 export async function POST(req: Request) {
   return handle(async () => {
     const b = (await req.json().catch(() => ({}))) as { kind?: string };
-    await requestSync(b.kind === "erp" ? "erp" : "sheet", userOf(req));
+    await requestSync(b.kind === "erp" ? "erp" : "sheet", await userOf(req, ["admin", "approver", "md"]));
     return { ok: true };
   });
 }

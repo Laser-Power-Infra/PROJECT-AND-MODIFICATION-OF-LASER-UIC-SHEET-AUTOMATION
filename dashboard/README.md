@@ -79,3 +79,9 @@ Put it behind Cloudflare Access like the other apps; the signed-in email (`cf-ac
 ## Job board (/jobs/laser, /jobs/uic)
 Status per job: CLOSED / CANCELLED (sheet) > STORE ISSUE (no approval) > APPROVED (MD approval TRUE) > last dashboard action (NOT APPROVED / WITH MD SIR) > PENDING.
 Buttons: Approve (sets APPROVAL OF MD SIR = TRUE + APPROVAL DATE as a dashboard edit), Not approved (reason required), Move to MD sir, Back to pending, Add note. Stored in `core.job_action`; nothing is written to the Google Sheet or WhatsApp.
+
+## Logins
+Own login per person (`core.app_user`, sessions in `core.app_session`, scrypt hashes). Roles: `admin`, `approver` (Shambhu da: approve / not approved / move to MD sir), `md` (MD sir: final approve / not approved), `viewer`.
+The name of the login is what WhatsApp shows ("APPROVED by Shambhu da"). New login or forgotten password (prints a ONE-TIME password, must be changed at first login):
+`cd dashboard/web && node scripts/user.mjs <login id> "<name>" <role>`
+Move to MD sir = message ONLY to MD sir; the group is told only after MD sir approves (button or his WhatsApp reply on that message). While a job is with MD sir, Shambhu da's WhatsApp reply on it is not applied.

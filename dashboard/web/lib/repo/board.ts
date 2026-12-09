@@ -1,4 +1,6 @@
 import { prisma } from "@/lib/prisma";
+import type { User } from "@/lib/auth";
+import { allowed } from "@/lib/roles";
 import { HttpError } from "@/lib/repo/rows";
 
 /** Simple job board for LASER / UIC: one status per job, filters, and the approval actions. All via Prisma. */
@@ -144,7 +146,21 @@ const MD_DATE = "APPROVAL DATE";
 
 /** One button press. APPROVED / RESET also change the MD approval cells as dashboard edits (audited in cell_edit).
  *  Nothing goes to the Google Sheet or WhatsApp. */
-export async function doAction(rowId: number, action: Action, note: string, user: string) {
+async function statusOf(rowId: number): Promise<string> {
+  const r = await prisma.$queryRawUnsafe<{ status: string }[]>(
+    `${BASE.replace("WHERE v.unit = $1 AND", "WHERE v.row_id = $1 AND")} SELECT status FROM b`, rowId);
+  if (!r[0]) throw new HttpError(404, "Job not found");
+  return r[0].status;
+}
+
+export async function doAction(rowId: number, action: Action, note: string, me: User) {
+  const user = me.name;
+  const status = await statusOf(rowId);
+  if (!allowed(me.role, status).includes(action)) {
+    throw new HttpError(403, status === "WITH MD SIR" && me.role === "approver"
+      ? "This job is with MD sir - only his approval is final"
+      : `Not possible for your login on a job that is ${status}`);
+  }
   if (!ACTIONS.includes(action)) throw new HttpError(400, "Unknown action");
   note = note.trim().slice(0, 1000);
   if (action === "NOT_APPROVED" && !note) throw new HttpError(400, "Write why it is not approved");

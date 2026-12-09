@@ -1,3 +1,4 @@
+import { pageUser } from "@/lib/auth";
 import Link from "next/link";
 import JobRegister from "@/components/insights/JobRegister";
 import SyncButton from "@/components/SyncButton";
@@ -10,6 +11,7 @@ import { botActivity, lastSheetSync } from "@/lib/repo/sync";
 export const dynamic = "force-dynamic";
 
 export default async function Overview() {
+  await pageUser();
   const [last, units, pending, top, ms, bot] = await Promise.all([
     lastSheetSync(),
     groupJobs("unit"),

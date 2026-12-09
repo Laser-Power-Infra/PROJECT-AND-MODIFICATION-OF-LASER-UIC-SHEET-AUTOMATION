@@ -19,7 +19,7 @@ export async function PATCH(req: Request, { params }: Ctx) {
   const { id } = await params;
   return handle(async () => {
     const b = (await req.json().catch(() => ({}))) as { key?: string; value?: unknown; revert?: string; hidden?: boolean; values?: Record<string, string> };
-    const user = userOf(req);
+    const user = await userOf(req, ["admin"]);
     if (typeof b.revert === "string") return revertCell(rowId(id), b.revert, user);
     if (typeof b.hidden === "boolean") return setHidden(rowId(id), b.hidden, user);
     if (b.values && typeof b.values === "object") return updateCells(rowId(id), b.values, user);

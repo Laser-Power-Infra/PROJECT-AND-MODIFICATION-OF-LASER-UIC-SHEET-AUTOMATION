@@ -2,6 +2,7 @@
 import { useRouter } from "next/navigation";
 import { Fragment, useEffect, useState } from "react";
 import type { BoardJob } from "@/lib/repo/board";
+import { allowed } from "@/lib/roles";
 
 const TONE: Record<string, string> = {
   PENDING: "var(--warn)", "WITH MD SIR": "#7c3aed", "NOT APPROVED": "var(--bad)", APPROVED: "var(--accent)",
@@ -19,7 +20,7 @@ export function StatusChip({ status }: { status: string }) {
   return <span className="badge whitespace-nowrap" style={{ color: c }}>{status}</span>;
 }
 
-export default function JobList({ rows }: { rows: BoardJob[] }) {
+export default function JobList({ rows, role }: { rows: BoardJob[]; role: string }) {
   const [open, setOpen] = useState<number | null>(null);
   if (!rows.length) return <div className="panel p-8 text-center muted">No jobs match these filters.</div>;
   return (
@@ -55,12 +56,12 @@ export default function JobList({ rows }: { rows: BoardJob[] }) {
                   {j.note ? <div className="mt-1 line-clamp-2 text-[11px] muted" title={j.note}>📝 {j.note}</div> : null}
                 </td>
                 <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
-                  {OPEN.has(j.status) ? <Actions job={j} /> : null}
+                  {OPEN.has(j.status) ? <Actions job={j} can={allowed(role, j.status)} role={role} /> : null}
                 </td>
               </tr>
               {open === j.row_id ? (
                 <tr className="border-t line bg-[#fbfcfe]">
-                  <td colSpan={6} className="px-3 py-3"><Details job={j} /></td>
+                  <td colSpan={6} className="px-3 py-3"><Details job={j} can={allowed(role, j.status)} /></td>
                 </tr>
               ) : null}
             </Fragment>
@@ -78,7 +79,7 @@ async function send(rowId: number, action: string, note: string) {
 }
 
 /** Approve / Not approved / Move to MD sir. Each asks for a note on the stage before saving. */
-function Actions({ job }: { job: BoardJob }) {
+function Actions({ job, can, role }: { job: BoardJob; can: string[]; role: string }) {
   const router = useRouter();
   const [mode, setMode] = useState<string | null>(null);
   const [note, setNote] = useState("");
@@ -100,7 +101,7 @@ function Actions({ job }: { job: BoardJob }) {
         <div className="text-[11px] muted">{{
           APPROVED: "Sheet gets ticked and ✅ is posted in the job's WhatsApp group (within 2 min).",
           NOT_APPROVED: "Reason goes to REMARKS and ❌ NOT APPROVED is posted in the group.",
-          TO_MD: "The full job message is sent to MD sir on WhatsApp; his reply on it counts.",
+          TO_MD: "Sent ONLY to MD sir on WhatsApp (not the group). The group is told after MD sir approves.",
         }[mode] ?? ""}</div>
         {err ? <div className="text-[11px]" style={{ color: "var(--bad)" }}>{err}</div> : null}
         <div className="flex gap-1.5">
@@ -110,13 +111,17 @@ function Actions({ job }: { job: BoardJob }) {
       </div>
     );
   }
+  if (!can.includes("APPROVED") && !can.includes("TO_MD")) {
+    return job.status === "WITH MD SIR" ? <span className="text-[12px]" style={{ color: "#7c3aed" }}>Waiting for MD sir</span> : null;
+  }
+  const finalWord = role === "md" || job.status === "WITH MD SIR" ? "✓ Final approve" : "✓ Approve";
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex gap-1.5">
-        <button className="btn" style={{ color: "var(--good)", borderColor: "var(--good)" }} onClick={() => setMode("APPROVED")}>✓ Approve</button>
-        <button className="btn" style={{ color: "var(--bad)", borderColor: "var(--bad)" }} onClick={() => setMode("NOT_APPROVED")}>✕ Not approved</button>
+        {can.includes("APPROVED") ? <button className="btn" style={{ color: "var(--good)", borderColor: "var(--good)" }} onClick={() => setMode("APPROVED")}>{finalWord}</button> : null}
+        {can.includes("NOT_APPROVED") ? <button className="btn" style={{ color: "var(--bad)", borderColor: "var(--bad)" }} onClick={() => setMode("NOT_APPROVED")}>✕ Not approved</button> : null}
       </div>
-      {job.status !== "WITH MD SIR" ? (
+      {can.includes("TO_MD") ? (
         <button className="btn" style={{ color: "#7c3aed", borderColor: "#7c3aed" }} onClick={() => setMode("TO_MD")}>→ Move to MD sir</button>
       ) : null}
     </div>
@@ -126,7 +131,7 @@ function Actions({ job }: { job: BoardJob }) {
 type Hist = { id: number; action: string; note: string | null; by: string | null; at: string; sent: string | null; sentOk: boolean };
 
 /** Expanded row: all job fields, note box, history of actions. */
-function Details({ job }: { job: BoardJob }) {
+function Details({ job, can }: { job: BoardJob; can: string[] }) {
   const router = useRouter();
   const [hist, setHist] = useState<Hist[] | null>(null);
   const [note, setNote] = useState("");
@@ -163,8 +168,8 @@ function Details({ job }: { job: BoardJob }) {
         <div className="text-[12px] font-semibold">Stage note</div>
         <textarea className="input h-16 w-full" value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. quotation asked again, waiting for vendor…" />
         <div className="flex flex-wrap gap-1.5">
-          <button className="btn btn-primary" disabled={busy || !note.trim()} onClick={() => run("NOTE", note)}>Add note</button>
-          {job.status === "APPROVED" || job.status === "NOT APPROVED" || job.status === "WITH MD SIR" ? (
+          {can.includes("NOTE") ? <button className="btn btn-primary" disabled={busy || !note.trim()} onClick={() => run("NOTE", note)}>Add note</button> : null}
+          {can.includes("RESET") ? (
             <button className="btn" disabled={busy} onClick={() => run("RESET", note)} title="Removes an approval given in this dashboard">↺ Back to pending</button>
           ) : null}
         </div>

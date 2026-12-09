@@ -1,3 +1,4 @@
+import { pageUser } from "@/lib/auth";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Card, Kpi, PageHeader, StageChip } from "@/components/ui";
@@ -8,6 +9,7 @@ import { jobsOfMachine } from "@/lib/repo/jobs";
 export const dynamic = "force-dynamic";
 
 export default async function MachinePage({ params }: { params: Promise<{ key: string }> }) {
+  await pageUser();
   const { key } = await params;
   const norm = decodeURIComponent(key);
   const [m, jobs] = await Promise.all([getMachine(norm), jobsOfMachine(norm)]);

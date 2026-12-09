@@ -1,3 +1,4 @@
+import { pageUser } from "@/lib/auth";
 import Link from "next/link";
 import SyncButton from "@/components/SyncButton";
 import { Card, PageHeader } from "@/components/ui";
@@ -7,6 +8,7 @@ import { lastSheetSync, recentEdits, syncRuns } from "@/lib/repo/sync";
 export const dynamic = "force-dynamic";
 
 export default async function SyncPage() {
+  await pageUser();
   const [runs, edits, last] = await Promise.all([syncRuns(60), recentEdits(150), lastSheetSync()]);
   return (
     <div className="space-y-4">
