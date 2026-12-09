@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  DEPLOY_DIR: D:/project-modification-dashboard   # holds .env and worker/secrets/token.json (never in git)
+  DEPLOY_DIR: D:/project-modification-dashboard   # holds worker/secrets/token.json (never in git); env comes from BOT_DIR/.env
   BOT_DIR: D:/approval-sheet-sync                 # bot folder: source of the Google token and Postgres URL on first deploy
 
 jobs:
@@ -36,7 +36,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$dst/worker/secrets" | Out-Null
           # code only: .env and secrets stay on the server
           Write-Host "1/3 copying code to $dst"
-          robocopy "$src" "$dst" /MIR /XD secrets node_modules .next __pycache__ /XF .env .env.local /NFL /NDL /NJH /NP
+          robocopy "$src" "$dst" /MIR /XD secrets node_modules .next __pycache__ /XF .env .env.local .env.old-unused /NFL /NDL /NJH /NP
           if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
           $global:LASTEXITCODE = 0
           Write-Host "2/3 token.json"
@@ -49,29 +49,25 @@ jobs:
           }
 
           Write-Host "3/3 .env"
-          # .env: built once from the bot's PG_URL (same infra Postgres), then left alone
-          if ($env:PG_URL_SECRET -or -not (Test-Path "$dst/.env")) {
-            # PG_URL: GitHub secret, else the bot's .env, else the bot's secrets/pg_url.txt (same fallback the bot uses)
+          # ONE .env for bot + dashboard: docker-compose.yml reads ${{ env.BOT_DIR }}/.env (env_file ../approval-sheet-sync/.env).
+          # The dashboard needs only PG_URL from it (everything else has defaults); add it when the bot's .env lacks it.
+          $envf = "${{ env.BOT_DIR }}/.env"
+          if (-not (Test-Path $envf)) { throw "No $envf - the bot's .env is the one env file for bot and dashboard" }
+          $has = Get-Content $envf | Where-Object { $_ -match '^\s*PG_URL\s*=\s*\S' }
+          if (-not $has) {
             $pg = $env:PG_URL_SECRET
-            if (-not $pg -and (Test-Path "${{ env.BOT_DIR }}/.env")) {
-              $line = Get-Content "${{ env.BOT_DIR }}/.env" | Where-Object { $_ -match '^\s*PG_URL\s*=' } | Select-Object -First 1
+            if (-not $pg -and (Test-Path "$dst/.env")) {
+              $line = Get-Content "$dst/.env" | Where-Object { $_ -match '^\s*PG_URL\s*=' } | Select-Object -First 1
               if ($line) { $pg = ($line -split '=', 2)[1] }
             }
             if (-not $pg -and (Test-Path "${{ env.BOT_DIR }}/secrets/pg_url.txt")) { $pg = Get-Content "${{ env.BOT_DIR }}/secrets/pg_url.txt" -Raw }
             if (-not $pg) { throw "No Postgres URL: add repo secret PG_URL (Settings > Secrets and variables > Actions) and re-run" }
             $pg = $pg.Trim().Trim('"').Trim("'").TrimEnd('/')
-            Write-Host "Postgres host: $(($pg -split '@')[-1])"
-            @(
-              "PG_URL=$pg",
-              "PG_DB=project-and-modification",
-              "DATABASE_URL=$pg/project-and-modification",
-              "SHEET_ID=1QDkqtsd8zgqj-RQxSOQ6YGVWa33THOCGwpYTFP-7u1w",
-              "SYNC_INTERVAL_MIN=2",
-              "ERP_URL=http://192.168.1.190:8090",
-              "ERP_EVERY_HOURS=6"
-            ) | Set-Content -Encoding ascii "$dst/.env"
-            Write-Host ".env written"
+            Add-Content -Encoding ascii $envf "`n# Postgres server (bot equipment DB + dashboard), no database name`nPG_URL=$pg"
+            Write-Host "PG_URL added to $envf (host $(($pg -split '@')[-1]))"
           }
+          # the dashboard's old own .env is no longer read: keep it only as a backup
+          if (Test-Path "$dst/.env") { Move-Item -Force "$dst/.env" "$dst/.env.old-unused" }
           Write-Host "files ready"
           exit 0
 

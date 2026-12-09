@@ -6,7 +6,7 @@ services:
     build: { context: ., dockerfile: worker/Dockerfile }
     container_name: pmd-worker
     restart: unless-stopped
-    env_file: .env                      # PG_URL, PG_DB, SHEET_ID, SYNC_INTERVAL_MIN, ERP_URL
+    env_file: ../approval-sheet-sync/.env   # ONE env file with the bot (D:/approval-sheet-sync/.env): PG_URL [+ optional PG_DB, SHEET_ID, SYNC_INTERVAL_MIN, ERP_URL]
     volumes:
       - ./worker/secrets:/app/secrets   # token.json (same Google login as approval-sheet-sync)
 
@@ -14,7 +14,7 @@ services:
     build: ./web
     container_name: pmd-web
     restart: unless-stopped
-    env_file: .env                      # DATABASE_URL, SHEET_ID
+    env_file: ../approval-sheet-sync/.env   # same file: PG_URL (+ PG_DB) -> database; DATABASE_URL overrides
     ports:
       - "3070:3070"
     depends_on: [pmd-worker]
