@@ -1,17 +1,53 @@
+# ONE stack for the WhatsApp approval bot and the Project & Modification dashboard.
+# Server folder: D:/approval-sheet-sync (this file, .env, secrets/, state/, dashboard/ code).
+# - one env file:  .env               (keys, PG_URL; see .env.example)
+# - one database:  project-and-modification on the infra Postgres (bot tables in schema "bot")
+# - network:       infra (external, from the infrastructure repo) -> Postgres is reached as host "postgres"
+# Bot: image from GHCR (deploy.yml). Dashboard: built on the server (dashboard.yml).
+name: approval-sheet-sync
+
+x-common: &common
+  restart: unless-stopped
+  env_file: .env
+  networks: [default, infra]
+
 services:
   approval-sheet-sync:
-    # CI/CD (.github/workflows/deploy.yml) builds the image to GHCR and the server pulls it.
-    # Manual build on the server still works: docker compose up -d --build
+    <<: *common
     image: ghcr.io/${IMAGE_OWNER:-minmoydholey-coder}/approval-sheet-sync:${APP_VERSION:-latest}
     build: .
     container_name: approval-sheet-sync
-    restart: unless-stopped
-    env_file:
-      - .env                          # EVOLUTION_API_KEY
     environment:
       - TZ=Asia/Kolkata
-      - EVOLUTION_URL=http://192.168.1.190:6026
+      - EVOLUTION_URL=http://192.168.1.190:6026     # Evolution is not on the infra network
+      - PG_HOST=postgres:5432
+      - PG_DB=project-and-modification
     volumes:
-      - ./secrets:/app/secrets        # credentials.json, token.json, key.txt (Gemini), people.json
-      - ./state:/app/state            # checkpoint, job map, routing, gemini usage
+      - ./secrets:/app/secrets        # credentials.json, token.json, people.json
+      - ./state:/app/state            # checkpoint, job map, routing, AI usage
       - ./config.json:/app/config.json:ro
+
+  pmd-worker:                         # sheet -> Postgres mirror (read-only on the sheet) + ERP feed
+    <<: *common
+    build: { context: ./dashboard, dockerfile: worker/Dockerfile }
+    container_name: pmd-worker
+    environment:
+      - PG_HOST=postgres:5432
+      - PG_DB=project-and-modification
+    volumes:
+      - ./secrets:/app/secrets        # same Google token.json as the bot
+
+  pmd-web:                            # dashboard, http://192.168.1.190:3070 (project.gmdalui.co.in)
+    <<: *common
+    build: ./dashboard/web
+    container_name: pmd-web
+    environment:
+      - PG_HOST=postgres:5432
+      - PG_DB=project-and-modification
+    ports:
+      - "3070:3070"
+    depends_on: [pmd-worker]
+
+networks:
+  infra:
+    external: true                    # created by infrastructure/docker-compose.yml (Postgres "postgres", RabbitMQ)

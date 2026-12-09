@@ -1,4 +1,5 @@
-"""Equipment data: Google Sheet + ERP (SFG Data API) -> PostgreSQL database `equipment_master`.
+"""Equipment data: Google Sheet + ERP (SFG Data API) -> PostgreSQL database `project-and-modification`, schema `bot`
+(same database as the dashboard; the old separate database `equipment_master` is no longer written).
 Nothing is written to the sheet or the ERP; both are only read.
 
 Raw tables (re-filled on every run):
@@ -32,7 +33,8 @@ from psycopg2.extras import Json, execute_values
 from common import ROOT
 from gsheet import Sheet
 
-DB = "equipment_master"
+DB = os.getenv("PG_DB", "project-and-modification")   # ONE database with the dashboard (was "equipment_master")
+SCHEMA = "bot"                                          # bot tables live in schema bot (dashboard: core / equipment / app)
 ID_RE = re.compile(r"^[A-Z0-9]{2,6}\d{4,6}$")
 JOB_TABS = [("LASER PROJECT/ MODIFICATION", "LASER"), ("LASER STORE ISSUE/OTHER WORK", "LASER"),
             ("UIC PROJECT/ MODIFICATION", "UIC"), ("UIC STORE ISSUE/OTHER WORK", "UIC")]
@@ -240,6 +242,7 @@ def main():
 
     con = psycopg2.connect(server_url() + "/" + DB)
     with con, con.cursor() as c:
+        c.execute(f'CREATE SCHEMA IF NOT EXISTS "{SCHEMA}"; SET search_path TO "{SCHEMA}"')
         c.execute("""
         DROP VIEW IF EXISTS equipment_compare;
         DROP VIEW IF EXISTS equipment_spend;

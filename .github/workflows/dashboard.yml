@@ -7,6 +7,7 @@ on:
     paths:
       - "dashboard/**"
       - ".github/workflows/dashboard.yml"
+      - "docker-compose.yml"
   workflow_dispatch:
 
 concurrency:
@@ -14,8 +15,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  DEPLOY_DIR: D:/project-modification-dashboard   # holds worker/secrets/token.json (never in git); env comes from BOT_DIR/.env
-  BOT_DIR: D:/approval-sheet-sync                 # bot folder: source of the Google token and Postgres URL on first deploy
+  DEPLOY_DIR: D:/approval-sheet-sync               # ONE folder + ONE docker-compose.yml + ONE .env for bot and dashboard
+  OLD_DIR: D:/project-modification-dashboard       # old separate dashboard stack (stopped once, files kept)
 
 jobs:
   deploy:
@@ -25,50 +26,48 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Sync files and first-time secrets
+      - name: Sync dashboard code and compose file
         shell: powershell
         env:
           PG_URL_SECRET: ${{ secrets.PG_URL }}   # repo secret PG_URL = postgresql://USER:PASS@192.168.1.190:5432 (repo is public: never in code)
         run: |
           $ErrorActionPreference = "Stop"
           $dst = [System.IO.Path]::GetFullPath("${{ env.DEPLOY_DIR }}")   # backslashes: robocopy reads "/" as an option
-          $src = Join-Path (Get-Location) "dashboard"
-          New-Item -ItemType Directory -Force -Path "$dst/worker/secrets" | Out-Null
-          # code only: .env and secrets stay on the server
-          Write-Host "1/3 copying code to $dst"
-          robocopy "$src" "$dst" /MIR /XD secrets node_modules .next __pycache__ /XF .env .env.local .env.old-unused /NFL /NDL /NJH /NP
+          $envf = "$dst/.env"
+          if (-not (Test-Path $envf)) { throw "No $envf - the bot's .env is the one env file for bot and dashboard" }
+          if (-not (Test-Path "$dst/secrets/token.json")) { throw "No $dst/secrets/token.json (Google login shared by bot and dashboard)" }
+          Write-Host "1/3 copying dashboard code to $dst/dashboard"
+          robocopy (Join-Path (Get-Location) "dashboard") "$dst/dashboard" /MIR /XD secrets node_modules .next __pycache__ /XF .env .env.local /NFL /NDL /NJH /NP
           if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
           $global:LASTEXITCODE = 0
-          Write-Host "2/3 token.json"
+          Copy-Item -Force "docker-compose.yml" "$dst/docker-compose.yml"
 
-          # Google token: same login the bot uses (the dashboard only READS the sheet)
-          if (-not (Test-Path "$dst/worker/secrets/token.json")) {
-            if (-not (Test-Path "${{ env.BOT_DIR }}/secrets/token.json")) { throw "No token.json in ${{ env.BOT_DIR }}/secrets - copy one to $dst/worker/secrets by hand" }
-            Copy-Item "${{ env.BOT_DIR }}/secrets/token.json" "$dst/worker/secrets/token.json"
-            Write-Host "token.json copied from the bot folder"
-          }
-
-          Write-Host "3/3 .env"
-          # ONE .env for bot + dashboard: docker-compose.yml reads ${{ env.BOT_DIR }}/.env (env_file ../approval-sheet-sync/.env).
-          # The dashboard needs only PG_URL from it (everything else has defaults); add it when the bot's .env lacks it.
-          $envf = "${{ env.BOT_DIR }}/.env"
-          if (-not (Test-Path $envf)) { throw "No $envf - the bot's .env is the one env file for bot and dashboard" }
+          Write-Host "2/3 .env"
+          # the dashboard needs only PG_URL from the shared .env (everything else has defaults); add it when missing
           $has = Get-Content $envf | Where-Object { $_ -match '^\s*PG_URL\s*=\s*\S' }
           if (-not $has) {
             $pg = $env:PG_URL_SECRET
-            if (-not $pg -and (Test-Path "$dst/.env")) {
-              $line = Get-Content "$dst/.env" | Where-Object { $_ -match '^\s*PG_URL\s*=' } | Select-Object -First 1
+            if (-not $pg -and (Test-Path "${{ env.OLD_DIR }}/.env")) {
+              $line = Get-Content "${{ env.OLD_DIR }}/.env" | Where-Object { $_ -match '^\s*PG_URL\s*=' } | Select-Object -First 1
               if ($line) { $pg = ($line -split '=', 2)[1] }
             }
-            if (-not $pg -and (Test-Path "${{ env.BOT_DIR }}/secrets/pg_url.txt")) { $pg = Get-Content "${{ env.BOT_DIR }}/secrets/pg_url.txt" -Raw }
+            if (-not $pg -and (Test-Path "$dst/secrets/pg_url.txt")) { $pg = Get-Content "$dst/secrets/pg_url.txt" -Raw }
             if (-not $pg) { throw "No Postgres URL: add repo secret PG_URL (Settings > Secrets and variables > Actions) and re-run" }
             $pg = $pg.Trim().Trim('"').Trim("'").TrimEnd('/')
-            Add-Content -Encoding ascii $envf "`n# Postgres server (bot equipment DB + dashboard), no database name`nPG_URL=$pg"
-            Write-Host "PG_URL added to $envf (host $(($pg -split '@')[-1]))"
+            Add-Content -Encoding ascii $envf "`n# Postgres server (bot + dashboard), no database name; inside Docker the host becomes 'postgres' (PG_HOST)`nPG_URL=$pg"
+            Write-Host "PG_URL added to $envf"
           }
-          # the dashboard's old own .env is no longer read: keep it only as a backup
-          if (Test-Path "$dst/.env") { Move-Item -Force "$dst/.env" "$dst/.env.old-unused" }
-          Write-Host "files ready"
+
+          Write-Host "3/3 old dashboard stack"
+          # the old separate stack (D:/project-modification-dashboard) used the same container names: stop it once
+          if (Test-Path "${{ env.OLD_DIR }}/docker-compose.yml") {
+            Push-Location "${{ env.OLD_DIR }}"
+            $ErrorActionPreference = "Continue"
+            docker compose down
+            Pop-Location
+            Rename-Item "${{ env.OLD_DIR }}/docker-compose.yml" "docker-compose.yml.old-unused"
+            Write-Host "old stack stopped; its folder is kept as a backup"
+          }
           exit 0
 
       - name: Build and start containers
@@ -76,7 +75,10 @@ jobs:
         working-directory: ${{ env.DEPLOY_DIR }}
         run: |
           $ErrorActionPreference = "Continue"
-          docker compose up -d --build
+          docker network inspect infra | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Docker network 'infra' missing - start the infrastructure stack first" }
+          # only the dashboard services: the bot container is left running as it is
+          docker compose up -d --build --no-deps pmd-worker pmd-web
           if ($LASTEXITCODE -ne 0) { throw "docker compose up failed" }
           docker image prune -f | Out-Null
 

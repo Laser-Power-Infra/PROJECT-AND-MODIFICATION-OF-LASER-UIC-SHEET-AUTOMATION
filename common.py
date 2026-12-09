@@ -1,6 +1,7 @@
 """Shared paths, config, state and secrets."""
 import json
 import os
+import re
 import pathlib
 
 ROOT = pathlib.Path(__file__).parent
@@ -49,12 +50,23 @@ def ai_key():
     return (SECRETS / "key.txt").read_text().strip()
 
 
+def with_pg_host(u):
+    """PG_HOST (set by docker-compose: "postgres" on the infra network) replaces the host:port of the URL."""
+    h = os.getenv("PG_HOST", "").strip()
+    return re.sub(r"@[^/@]+$", "@" + h, u) if u and h else u
+
+
 def pg_url():
     """Postgres server URL without db name: PG_URL in .env, else secrets/pg_url.txt; '' if neither."""
     if os.getenv("PG_URL"):
-        return os.environ["PG_URL"].strip().rstrip("/")
+        return with_pg_host(os.environ["PG_URL"].strip().rstrip("/"))
     p = SECRETS / "pg_url.txt"
-    return p.read_text().strip().rstrip("/") if p.exists() else ""
+    return with_pg_host(p.read_text().strip().rstrip("/")) if p.exists() else ""
+
+
+def pg_db():
+    """The one database for the bot and the dashboard."""
+    return os.getenv("PG_DB", "project-and-modification")
 
 
 def people_from_env():

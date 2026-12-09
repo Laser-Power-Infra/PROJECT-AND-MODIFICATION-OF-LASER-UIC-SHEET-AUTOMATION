@@ -1,5 +1,6 @@
 """All settings come from environment variables (.env in the project root for local runs, env_file in Docker)."""
 import os
+import re
 import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]          # project root (local) or / (docker, unused)
@@ -21,6 +22,8 @@ def _load_env(path: pathlib.Path) -> None:
 _load_env(ROOT / ".env")
 
 PG_URL = os.getenv("PG_URL", "").rstrip("/")                 # server url WITHOUT database name
+if PG_URL and os.getenv("PG_HOST"):                          # docker-compose: "postgres" on the infra network
+    PG_URL = re.sub(r"@[^/@]+$", "@" + os.environ["PG_HOST"].strip(), PG_URL)
 PG_DB = os.getenv("PG_DB", "project-and-modification")
 SHEET_ID = os.getenv("SHEET_ID", "1QDkqtsd8zgqj-RQxSOQ6YGVWa33THOCGwpYTFP-7u1w")
 SECRETS_DIR = pathlib.Path(os.getenv("SECRETS_DIR", pathlib.Path(__file__).resolve().parents[1] / "secrets"))

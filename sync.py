@@ -1370,7 +1370,7 @@ def main():
 
 
 def nightly_equipment_db(cfg):
-    """Once a day (config equipment_db_time, default 02:00): sheet + ERP equipment -> Postgres equipment_master.
+    """Once a day (config equipment_db_time, default 02:00): sheet + ERP equipment -> Postgres project-and-modification, schema bot.
     Only reads the sheet. Skipped when no Postgres URL is configured (secrets/pg_url.txt or PG_URL)."""
     from common import SECRETS
     at = cfg.get("equipment_db_time", "02:00")

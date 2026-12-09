@@ -3,7 +3,8 @@ import { Pool, type PoolClient } from "pg";
 // Same .env as the WhatsApp bot: PG_URL (server, no db name) + PG_DB; DATABASE_URL still wins when set.
 function dbUrl() {
   if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
-  const base = (process.env.PG_URL || "").replace(/\/+$/, "");
+  let base = (process.env.PG_URL || "").replace(/\/+$/, "");
+  if (base && process.env.PG_HOST) base = base.replace(/@[^/@]+$/, "@" + process.env.PG_HOST); // infra network: "postgres"
   return base ? `${base}/${process.env.PG_DB || "project-and-modification"}` : undefined;
 }
 
