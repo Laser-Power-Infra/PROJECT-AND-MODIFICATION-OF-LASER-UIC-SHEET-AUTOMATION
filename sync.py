@@ -435,6 +435,7 @@ class Runner:
             return "", False
         items = x.get("items") or []
         notes, covered, changed = [], 0, False
+        x["stock_by_name"] = self.stock_by_name(items)
         for it in items:
             code, q = item_code(it.get("code")), it.get("qty")
             if not code or not q:
@@ -459,6 +460,30 @@ class Runner:
         if changed and not full:
             ai.finish(x)
         return "; ".join(notes), full
+
+    def stock_by_name(self, items):
+        """Items sent WITHOUT an item code: look the name up in the ERP stock report. Only flagged (approver /
+        store to confirm), never used to cut the qty, because a name match can be a near miss."""
+        cfg = self.cfg.get("erp") or {}
+        if not cfg.get("match_by_name", True):
+            return ""
+        notes = []
+        for it in items:
+            name = (it.get("item") or "").strip()
+            if item_code(it.get("code")) or not name:
+                continue
+            try:
+                hits = self.erp.by_name(name, cfg.get("name_min_score", 0.75))
+            except Exception as e:
+                log("ERP NAME ERROR", repr(e)[:100])
+                return ""
+            for sc, code, ename, st in hits[:2]:
+                have = sum(s[2] for s in st)
+                where = ", ".join(f"{gc} {gn[:22]}: {ai.inr(qq)}" for gc, gn, qq in st[:2])
+                notes.append(f"'{name[:40]}' may be {code} {ename[:45]} - {ai.inr(have)} in store ({where})")
+        if notes:
+            log("STOCK BY NAME", "; ".join(notes)[:300])
+        return "; ".join(notes)
 
     def store_issue_posted(self, g, b, x, job):
         """Store issue / transfer: job entered without approval -> tell the requester in the group."""
@@ -901,6 +926,8 @@ class Runner:
             flags.append(f"AUTO-APPROVE RULE ({auto})")
         if stock_txt:
             flags.append(f"STOCK: {stock_txt} - buy only balance")
+        if x.get("stock_by_name"):
+            flags.append(f"CHECK: STOCK (no item code, matched by name): {x['stock_by_name']} - confirm with store before buying")
         last_txt, suggestion = self.last_rates(x, g["unit"])                                           # R9 / R10
         if last_txt:
             flags.append(f"LAST RATE: {last_txt} -> {suggestion}")
@@ -983,7 +1010,8 @@ class Runner:
                 "prio": "MOST_URGENT" if (prio == "MOST_URGENT" or cat == "CHILLER") else prio,
                 "last": last_txt, "suggestion": suggestion or ("CHECK" if check else ""),
                 "check": "; ".join([f[7:] for f in flags if f.startswith("CHECK: ")] + ([check[:200]] if check else [])),
-                "stock": (stock_txt + " - buy balance") if stock_txt else ("Nil" if self.erp.on else ""),
+                "stock": (stock_txt + " - buy balance") if stock_txt else
+                         (f"by name, check: {x['stock_by_name']}" if x.get("stock_by_name") else ("Nil" if self.erp.on else "")),
                 "codes": [item_code(it.get("code")) for it in x.get("items") or [] if item_code(it.get("code"))]}
         if not (auto and self.router.auto_approve(info, auto)):
             self.router.add_job(info)

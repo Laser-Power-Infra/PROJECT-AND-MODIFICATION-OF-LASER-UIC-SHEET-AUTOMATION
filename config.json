@@ -110,6 +110,9 @@
       "G0019"
     ],
     "cache_minutes": 60,
+    "match_by_name": true,
+    "name_min_score": 0.75,
+    "_note_name": "item sent without an ERP code -> stock looked up by item name; only a CHECK line for the approver, qty never cut",
     "_note": "SFG Data API (read-only). STOCK_REPORT -> stock check (R4), ITX_FY_MONTHLY GRNI -> last purchase rate (R9/R10), ITX_RECENT GRNI -> GRN NO / GRN date / MATERIAL PO NO",
     "exclude_godown_words": [
       "(OLD)",
