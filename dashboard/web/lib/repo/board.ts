@@ -129,7 +129,11 @@ export async function filterOptions(unit: string) {
 
 export async function jobHistory(rowId: number) {
   const rows = await prisma.job_action.findMany({ where: { row_id: BigInt(rowId) }, orderBy: { done_at: "desc" }, take: 30 });
-  return rows.map((r) => ({ id: Number(r.id), action: r.action, note: r.note, by: r.done_by, at: r.done_at.toISOString() }));
+  return rows.map((r) => ({
+    id: Number(r.id), action: r.action, note: r.note, by: r.done_by, at: r.done_at.toISOString(),
+    sent: r.sent_at ? r.send_result || "sent" : ["APPROVED", "NOT_APPROVED", "TO_MD"].includes(r.action) ? r.send_result || "waiting for WhatsApp bot" : null,
+    sentOk: !!r.sent_at,
+  }));
 }
 
 const today = () =>

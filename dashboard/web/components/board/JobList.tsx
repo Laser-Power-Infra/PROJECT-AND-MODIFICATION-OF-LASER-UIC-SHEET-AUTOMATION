@@ -97,6 +97,11 @@ function Actions({ job }: { job: BoardJob }) {
         <div className="text-[12px] font-semibold">{title} – {job.job_no}</div>
         <textarea className="input h-16 w-full" autoFocus value={note} onChange={(e) => setNote(e.target.value)}
           placeholder={mode === "NOT_APPROVED" ? "Why not approved? (required)" : "Note on the stage (optional)"} />
+        <div className="text-[11px] muted">{{
+          APPROVED: "Sheet gets ticked and ✅ is posted in the job's WhatsApp group (within 2 min).",
+          NOT_APPROVED: "Reason goes to REMARKS and ❌ NOT APPROVED is posted in the group.",
+          TO_MD: "The full job message is sent to MD sir on WhatsApp; his reply on it counts.",
+        }[mode] ?? ""}</div>
         {err ? <div className="text-[11px]" style={{ color: "var(--bad)" }}>{err}</div> : null}
         <div className="flex gap-1.5">
           <button className="btn btn-primary" disabled={busy} onClick={save}>{busy ? "Saving…" : "Save"}</button>
@@ -118,7 +123,7 @@ function Actions({ job }: { job: BoardJob }) {
   );
 }
 
-type Hist = { id: number; action: string; note: string | null; by: string | null; at: string };
+type Hist = { id: number; action: string; note: string | null; by: string | null; at: string; sent: string | null; sentOk: boolean };
 
 /** Expanded row: all job fields, note box, history of actions. */
 function Details({ job }: { job: BoardJob }) {
@@ -172,6 +177,7 @@ function Details({ job }: { job: BoardJob }) {
                 <span className="font-medium">{LABEL[h.action] ?? h.action}</span>
                 <span className="muted"> · {new Date(h.at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Asia/Kolkata" })} · {h.by}</span>
                 {h.note ? <div>{h.note}</div> : null}
+                {h.sent ? <div className="text-[11px]" style={{ color: h.sentOk ? "var(--good)" : "var(--warn)" }}>{h.sentOk ? "✓ WhatsApp: " : "⏳ "}{h.sent}</div> : null}
               </li>
             ))}
           </ul>

@@ -1097,9 +1097,9 @@ class Runner:
                 q["items"].append({"kind": "bundle", "gid": gid, "msgs": b, "tries": 0, "added": int(time.time())})
                 q["last"][gid] = max(q["last"].get(gid, 0), b[-1]["ts"])
                 added += 1
-        if self.router.on:                       # approver 1:1 replies (Shambhu da / Sanjay ji)
+        if self.router.on:                       # approver 1:1 replies (Shambhu da / Sanjay ji / MD sir on a job message)
             since = max(q["floor_replies"], q["last"].get("replies", 0) - self.OVERLAP)
-            for lvl in ("approver_l1", "approver_l2", "reviewer"):
+            for lvl in ("approver_l1", "approver_l2", "reviewer", "md"):
                 name, num = self.router.person(lvl)
                 if not num:
                     continue

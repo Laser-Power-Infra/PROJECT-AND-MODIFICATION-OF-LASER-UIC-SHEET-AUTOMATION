@@ -18,7 +18,7 @@ def read_secret_json(name):
     return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
 
 PRIO = {"MOST_URGENT": 0, "URGENT": 1, "NORMAL": 2}
-OPEN = ("SENT_L1", "ESCALATED")
+OPEN = ("SENT_L1", "ESCALATED", "WITH_MD")          # WITH_MD = moved to MD sir from the dashboard
 
 
 def classify(text):
@@ -243,7 +243,7 @@ class Router:
             who = f" by {by}" if by else ""
             msg = f"✅ {t} your request *{j['job']}* - {j['item']} is *APPROVED*{who} ({date}). Please proceed with PO."
         elif decision in ("HOLD", "REJECTED"):
-            word = "put on *HOLD*" if decision == "HOLD" else "*REJECTED*"
+            word = "put on *HOLD*" if decision == "HOLD" else "*NOT APPROVED*"
             msg = f"{'⏸' if decision == 'HOLD' else '❌'} {t} your request *{j['job']}* - {j['item']} is {word} by {by} ({date}): {text[:150]}"
         else:
             msg = f"{t} query from {by} on {j['job']} - {j['item']}:\n{text}"
@@ -255,6 +255,94 @@ class Router:
         else:
             j["post_pending"] = [decision, by, date, text[:300]]
         return mid
+
+    # ---------- dashboard buttons (core.job_action in Postgres project-and-modification) ----------
+    def dashboard_actions(self):
+        """Approve / Not approved / Move to MD sir pressed on the dashboard (last 2 days, not sent yet):
+        APPROVED     -> same as Shambhu da's "Approved": sheet ticked + date, ✅ in the job's group (requester tagged)
+        NOT_APPROVED -> same as "Reject": reason in REMARKS, ❌ NOT APPROVED in the group
+        TO_MD        -> full job message to MD sir; his "Approved" / "Reject" reply ON it is applied like an approver's
+        Each row is marked sent_at once done (failures stay and are retried next cycle)."""
+        if not (self.r.cfg.get("dashboard") or {}).get("enabled", True) or self.r.dry:
+            return
+        from common import pg_db, pg_url
+        if not pg_url():
+            return
+        import psycopg2
+        con = psycopg2.connect(pg_url() + "/" + pg_db(), connect_timeout=10)
+        try:
+            with con, con.cursor() as c:
+                c.execute("""SELECT id, job_no, action, coalesce(note, ''), coalesce(done_by, ''), done_at FROM core.job_action
+                             WHERE sent_at IS NULL AND action IN ('APPROVED', 'NOT_APPROVED', 'TO_MD')
+                               AND done_at > now() - interval '2 days' ORDER BY done_at""")
+                todo = c.fetchall()
+            for aid, job, action, note, who, at in todo:
+                try:
+                    res = self.dashboard_action(job, action, note, who)
+                    sql, args = "UPDATE core.job_action SET sent_at = now(), send_result = %s WHERE id = %s", (res[:300], aid)
+                except Exception as e:
+                    self.r.log("DASHBOARD ACTION FAILED", job, action, repr(e)[:150])
+                    sql, args = "UPDATE core.job_action SET send_result = %s WHERE id = %s", (f"error, retrying: {repr(e)[:250]}", aid)
+                with con, con.cursor() as c:
+                    c.execute(sql, args)
+        finally:
+            con.close()
+
+    def dashboard_name(self, who):
+        """Dashboard user (Cloudflare login email) -> name for the WhatsApp text (config dashboard.users, else the
+        first part of the email, 'minmoy.dholey@..' -> 'Minmoy')."""
+        users = (self.r.cfg.get("dashboard") or {}).get("users") or {}
+        if who in users:
+            return users[who]
+        base = (who or "").split("@")[0].replace("_", ".").split(".")[0]
+        return base.title() if base and base != "dashboard" else "Office"
+
+    def dashboard_job(self, job):
+        """Routing job for a JOB NO: the bot's own record, else built from the sheet row (hand-entered jobs)."""
+        job = (job or "").strip().upper()
+        if job in self.st["jobs"]:
+            return self.st["jobs"][job]
+        tab, row = self.r.locate_job(job)
+        if not tab:
+            raise ValueError(f"{job} not found in the sheet")
+        v = lambda h: str(self.r.rowval(tab, row, h) or "").strip()
+        try:
+            val = float(v("APPROVED VALUE").replace(",", "") or 0) or ""
+        except ValueError:
+            val = ""
+        j = {"job": job, "tab": tab, "row": row, "unit": "UIC" if "_U23" in job else "LASER", "gid": "", "group": "", "phone": "",
+             "requester": v("NAME") or "-", "item": " - ".join(x for x in (v("WORK DESCRIPTION (SHORT)"), v("EQUIPMENT")) if x),
+             "value": val, "vendor": "", "prio": "NORMAL", "date": v("DATE"), "status": "SENT_L1", "l1_at": time.time(),
+             "created": time.time(), "link": self.sheet_link(tab, row), "from_dashboard": True}
+        if v("APPROVAL OF MD SIR").upper() == "TRUE":
+            j["status"] = "APPROVED"
+        self.st["jobs"][job] = j
+        return j
+
+    def dashboard_action(self, job, action, note, who):
+        j = self.dashboard_job(job)
+        by = self.dashboard_name(who)
+        date = time.strftime("%d-%b-%y").lstrip("0")
+        if action == "TO_MD":
+            md_name, md = self.person("md")
+            if not md:
+                raise ValueError("MD number missing (people.json / .env MD_NUMBER)")
+            text = (f"*FOR MD SIR APPROVAL* (sent by {by})\n" + (f"Note: {note}\n" if note else "") + self.job_text(j))
+            mid = self.send(md, text, what=f"TO {md_name} (dashboard)")
+            if not mid:
+                raise RuntimeError("WhatsApp send to MD failed")
+            self.st["msgmap"][mid] = j["job"]
+            if j["status"] in OPEN + ("PENDING_SEND",):
+                j.update(status="WITH_MD", md_msg=mid, md_at=time.time())
+            self.r.write_log({"name": f"{md_name} (1:1)", "unit": j["unit"]}, [{"push": by, "phone": "", "sender": by, "id": mid}],
+                             f"MOVED TO {md_name} (dashboard, {by})", j["tab"], j["row"], j["job"], j.get("value", ""), note[:150])
+            self.save()
+            return f"sent to {md_name}"
+        if j["status"] not in OPEN + ("PENDING_SEND",):
+            return f"no WhatsApp: job already {j['status']}"
+        decision = "APPROVED" if action == "APPROVED" else "REJECTED"
+        self.decide(j, decision, by, note or ("approved from dashboard" if decision == "APPROVED" else "not approved"), date)
+        return "posted in group" if j.get("announced") == decision else ("group post pending: " + ("no group found" if not j.get("gid") else "send failed, retrying"))
 
     def find_origin(self, j):
         """gid / requester phone / message to quote for a job the bot did not create from a group message:
@@ -348,6 +436,10 @@ class Router:
         if self.on and not self.r.dry:
             self.resend_dry()
         self.send_pending()
+        try:                                             # buttons pressed in the dashboard -> sheet + WhatsApp
+            self.dashboard_actions()
+        except Exception as e:
+            self.r.log("DASHBOARD ACTIONS ERROR", repr(e)[:200])
         self.retry_posts(now)
         self.timers(now)
         self.followups(now)
@@ -378,6 +470,9 @@ class Router:
             return self.review_reply(ref[7:] if ref.startswith("REVIEW:") else mt.group(1), m, name)
         if lvl == "reviewer":
             return                                       # Puja ma'am's other chat with the bot: nothing to do
+        if lvl == "md" and not self.st["msgmap"].get(m["quoted"] or ""):
+            self.r.write_log({"name": f"{name} (1:1)", "unit": ""}, [m], "MD MSG (no job)", summary=m["text"][:150])
+            return                                       # MD sir counts only when he replies ON a job message
         job = self.st["msgmap"].get(m["quoted"] or "")
         if not (job and job in self.st["jobs"]):
             job = self.job_from_quote(m.get("quoted_text") or "")
@@ -470,7 +565,7 @@ class Router:
             return
         for j in self.st["jobs"].values():
             last = j.get("resent_at") or j.get("l1_at")
-            if j["status"] not in OPEN or not last or now - last < every:
+            if j["status"] not in OPEN or j["status"] == "WITH_MD" or not last or now - last < every:
                 continue
             try:
                 self.r._rows.pop((j["tab"], j["row"]), None) if hasattr(self.r, "_rows") else None

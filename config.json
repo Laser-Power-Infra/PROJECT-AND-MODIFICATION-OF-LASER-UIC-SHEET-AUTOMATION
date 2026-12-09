@@ -234,6 +234,11 @@
     "ACB7E2EB35D557597F066A3C781511B8#2": "the attached Excel is the cost estimate; its revised final total is the value to approve.",
     "3EB0DAEB3464BE9FCD700D": "rate Rs 13,75,000 is valid only till end of November (requester marked it urgent on 28-Nov)."
   },
+  "dashboard": {
+    "_note": "buttons on project.gmdalui.co.in (core.job_action): APPROVED -> sheet tick + group post, NOT_APPROVED -> REMARKS + group post, TO_MD -> job message to MD sir. users: login email -> name shown in WhatsApp",
+    "enabled": true,
+    "users": {}
+  },
   "announce": {
     "enabled": true,
     "every_minutes": 60,
