@@ -81,6 +81,8 @@ jobs:
       # 🟢 Step 2: Copy docker-compose.yml + config.json to D:/approval-sheet-sync (secrets/, state/, .env stay there)
       - name: Sync docker-compose.yml and config.json
         shell: powershell
+        env:
+          PG_URL_SECRET: ${{ secrets.PG_URL }}   # Postgres server (bot reads dashboard button presses from project-and-modification)
         run: |
           $ErrorActionPreference = "Stop"
           function Get-OldDir {
@@ -111,6 +113,23 @@ jobs:
               Get-ChildItem -Recurse -Force -Depth 2 "${{ env.DEPLOY_DIR }}" | ForEach-Object { Write-Host "  $($_.FullName)" }
               try { docker start approval-sheet-sync 2>$null | Out-Null } catch {}; throw "Missing ${{ env.DEPLOY_DIR }}/$f on the server - copy it once by hand (it is never in git)" }
           }
+          # PG_URL in the one shared .env (bot + dashboard); added once if missing
+          $envf = "${{ env.DEPLOY_DIR }}/.env"
+          if (-not (Get-Content $envf | Where-Object { $_ -match '^\s*PG_URL\s*=\s*\S' })) {
+            $pg = $env:PG_URL_SECRET
+            if (-not $pg -and (Test-Path "D:/project-modification-dashboard/.env")) {
+              $line = Get-Content "D:/project-modification-dashboard/.env" | Where-Object { $_ -match '^\s*PG_URL\s*=' } | Select-Object -First 1
+              if ($line) { $pg = ($line -split '=', 2)[1] }
+            }
+            if (-not $pg -and (Test-Path "${{ env.DEPLOY_DIR }}/secrets/pg_url.txt")) { $pg = Get-Content "${{ env.DEPLOY_DIR }}/secrets/pg_url.txt" -Raw }
+            if ($pg) {
+              $pg = $pg.Trim().Trim('"').Trim("'").TrimEnd('/')
+              Add-Content -Encoding ascii $envf "`n# Postgres server (bot + dashboard), no database name; inside Docker the host becomes 'postgres' (PG_HOST)`nPG_URL=$pg"
+              Write-Host "PG_URL added to .env"
+            } else { Write-Host "::warning::No PG_URL (repo secret PG_URL missing) - dashboard buttons will not reach WhatsApp" }
+          }
+          docker network inspect infra | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Docker network 'infra' missing - start the infrastructure stack first" }
           Write-Host "✅ Synced docker-compose.yml and config.json to ${{ env.DEPLOY_DIR }}"
 
       - name: Pull and Restart Container
