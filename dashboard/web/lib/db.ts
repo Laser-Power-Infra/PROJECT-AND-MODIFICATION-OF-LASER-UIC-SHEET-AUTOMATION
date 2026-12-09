@@ -1,18 +1,13 @@
 import { Pool, type PoolClient } from "pg";
 
-// Same .env as the WhatsApp bot: PG_URL (server, no db name) + PG_DB; DATABASE_URL still wins when set.
-function dbUrl() {
-  if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
-  let base = (process.env.PG_URL || "").replace(/\/+$/, "");
-  if (base && process.env.PG_HOST) base = base.replace(/@[^/@]+$/, "@" + process.env.PG_HOST); // infra network: "postgres"
-  return base ? `${base}/${process.env.PG_DB || "project-and-modification"}` : undefined;
-}
+import { databaseUrl } from "@/lib/dburl";
 
+// Older pages still use raw SQL through this pool (same database as Prisma, lib/prisma.ts).
 // One pool per process (survives Next dev hot reloads).
 const g = globalThis as unknown as { __pmdPool?: Pool };
 export const pool =
   g.__pmdPool ??
-  new Pool({ connectionString: dbUrl(), max: 10, application_name: "pmd-web" });
+  new Pool({ connectionString: databaseUrl(), max: 10, application_name: "pmd-web-legacy" });
 if (process.env.NODE_ENV !== "production") g.__pmdPool = pool;
 
 export async function q<T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> {

@@ -69,3 +69,13 @@ cd web && npm install && npm run dev              # http://localhost:3070
 Server: `docker compose up -d --build` (worker + web on :3070). Health: `GET /api/health` (503 if the last sheet sync is older than 30 min or failed).
 Put it behind Cloudflare Access like the other apps; the signed-in email (`cf-access-authenticated-user-email`) is recorded as the editor.
 - Deploy: `.github/workflows/dashboard.yml` (self-hosted runner, D:/project-modification-dashboard, repo secret PG_URL).
+
+## Prisma (web)
+- Database: the server Postgres, `project-and-modification` (no local database). URL from `DATABASE_URL`, or `PG_URL` + `PG_DB` (+ `PG_HOST` inside Docker on the infra network): `web/lib/dburl.ts`.
+- `web/prisma/schema.prisma`: core / equipment tables are introspected (owned by the worker's `db/migrations`); dashboard-own tables (e.g. `core.job_action`) come from Prisma migrations.
+- New Prisma migration: add `web/prisma/migrations/<timestamp>_<name>/migration.sql`, then from `web/` run `npx prisma migrate deploy` once (baseline `0_init` is already marked applied). `20261209120000_job_action` was applied on 09-Dec-2026.
+- `prisma generate` runs in the Docker build; locally run `npx prisma generate` after a schema change.
+
+## Job board (/jobs/laser, /jobs/uic)
+Status per job: CLOSED / CANCELLED (sheet) > STORE ISSUE (no approval) > APPROVED (MD approval TRUE) > last dashboard action (NOT APPROVED / WITH MD SIR) > PENDING.
+Buttons: Approve (sets APPROVAL OF MD SIR = TRUE + APPROVAL DATE as a dashboard edit), Not approved (reason required), Move to MD sir, Back to pending, Add note. Stored in `core.job_action`; nothing is written to the Google Sheet or WhatsApp.

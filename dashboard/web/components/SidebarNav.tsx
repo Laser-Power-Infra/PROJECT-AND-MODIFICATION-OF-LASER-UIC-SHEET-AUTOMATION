@@ -7,8 +7,12 @@ type Item = { href: string; label: string; count?: number };
 type Group = { key: string; label: string; icon: string; items: Item[] };
 
 const MAIN: (Item & { icon: string })[] = [
-  { href: "/", label: "Overview", icon: "📊" },
+  { href: "/jobs/laser", label: "LASER jobs", icon: "🏭" },
+  { href: "/jobs/uic", label: "UIC jobs", icon: "🏗️" },
   { href: "/equipment", label: "Equipment", icon: "⚙️" },
+];
+const MORE: (Item & { icon: string })[] = [
+  { href: "/overview", label: "Charts overview", icon: "📊" },
   { href: "/sync", label: "Sync & edit log", icon: "🔄" },
 ];
 
@@ -17,11 +21,12 @@ export default function SidebarNav({ groups }: { groups: Group[] }) {
   const path = usePathname();
   const [open, setOpen] = useState(false);
   const [find, setFind] = useState("");
-  const [closed, setClosed] = useState<Set<string>>(new Set(["archive"]));
+  const [closed, setClosed] = useState<Set<string>>(() => new Set(groups.map((g) => g.key)));
+  const [more, setMore] = useState(false);
   useEffect(() => setOpen(false), [path]);
 
   const f = find.trim().toLowerCase();
-  const active = (href: string) => (href === "/" ? path === "/" : path === href || path.startsWith(href + "/"));
+  const active = (href: string) => path === href || path.startsWith(href + "/");
 
   return (
     <>
@@ -31,9 +36,9 @@ export default function SidebarNav({ groups }: { groups: Group[] }) {
           open ? "translate-x-0 shadow-xl" : "-translate-x-full"
         }`}
       >
-        <Link href="/" className="mb-4 block px-2">
+        <Link href="/jobs/laser" className="mb-4 block px-2">
           <div className="text-[16px] font-bold">Project &amp; Modification</div>
-          <div className="text-xs muted">LASER · UIC jobs, equipment, manpower</div>
+          <div className="text-xs muted">LASER · UIC jobs and approvals</div>
         </Link>
 
         <div className="mb-3 space-y-0.5">
@@ -44,9 +49,20 @@ export default function SidebarNav({ groups }: { groups: Group[] }) {
           ))}
         </div>
 
+        <button className="mb-2 flex w-full items-center px-2 text-left text-[11px] font-semibold uppercase tracking-wider muted"
+          onClick={() => setMore((m) => !m)}>
+          More (sheet tabs, logs) <span className="ml-auto">{more || f ? "▾" : "▸"}</span>
+        </button>
+        {more || f ? <div className="mb-3 space-y-0.5">
+          {MORE.map((m) => (
+            <NavItem key={m.href} href={m.href} active={active(m.href)}>
+              <span className="w-5 text-center">{m.icon}</span> {m.label}
+            </NavItem>
+          ))}
+        </div> : null}
         <input className="input mb-3 w-full" placeholder="Find a sheet tab…" value={find} onChange={(e) => setFind(e.target.value)} />
 
-        <nav className="space-y-3">
+        {more || f ? <nav className="space-y-3">
           {groups.map((g) => {
             const items = f ? g.items.filter((i) => i.label.toLowerCase().includes(f)) : g.items;
             if (!items.length) return null;
@@ -69,7 +85,7 @@ export default function SidebarNav({ groups }: { groups: Group[] }) {
               </div>
             );
           })}
-        </nav>
+        </nav> : null}
       </aside>
     </>
   );

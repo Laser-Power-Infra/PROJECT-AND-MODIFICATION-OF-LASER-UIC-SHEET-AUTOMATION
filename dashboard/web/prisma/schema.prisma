@@ -1,0 +1,179 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  schemas  = ["core", "equipment"]
+}
+
+model cell_edit {
+  id         BigInt     @id @default(autoincrement())
+  row_id     BigInt?
+  tab_id     Int?
+  column_key String?
+  old_value  String?
+  new_value  String?
+  action     String     @default("edit")
+  edited_by  String?
+  edited_at  DateTime   @default(now()) @db.Timestamptz(6)
+  sheet_row  sheet_row? @relation(fields: [row_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([row_id], map: "cell_edit_row")
+  @@schema("core")
+}
+
+model sheet_row {
+  id            BigInt      @id @default(autoincrement())
+  tab_id        Int
+  row_key       String
+  row_no        Int?
+  data          Json        @default("{}")
+  overrides     Json        @default("{}")
+  hash          String?
+  origin        String      @default("sheet")
+  in_sheet      Boolean     @default(true)
+  hidden        Boolean     @default(false)
+  first_seen_at DateTime    @default(now()) @db.Timestamptz(6)
+  updated_at    DateTime    @default(now()) @db.Timestamptz(6)
+  edited_at     DateTime?   @db.Timestamptz(6)
+  edited_by     String?
+  cell_edit     cell_edit[]
+  job_action    job_action[]
+  sheet_tab     sheet_tab   @relation(fields: [tab_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([tab_id, row_key])
+  @@index([tab_id, row_no], map: "sheet_row_tab_rowno")
+  @@schema("core")
+}
+
+model sheet_tab {
+  id             Int         @id @default(autoincrement())
+  gid            BigInt?     @unique
+  title          String      @unique
+  slug           String      @unique
+  grp            String      @default("other")
+  sort           Int         @default(100)
+  header_row     Int         @default(1)
+  key_column     String?
+  columns        Json        @default("[]")
+  preamble       Json        @default("[]")
+  row_count      Int         @default(0)
+  in_sheet       Boolean     @default(true)
+  sync_enabled   Boolean     @default(true)
+  last_synced_at DateTime?   @db.Timestamptz(6)
+  created_at     DateTime    @default(now()) @db.Timestamptz(6)
+  sheet_row      sheet_row[]
+
+  @@schema("core")
+}
+
+model sync_request {
+  id           BigInt    @id @default(autoincrement())
+  kind         String    @default("sheet")
+  requested_by String?
+  requested_at DateTime  @default(now()) @db.Timestamptz(6)
+  picked_at    DateTime? @db.Timestamptz(6)
+
+  @@schema("core")
+}
+
+model sync_run {
+  id           BigInt    @id @default(autoincrement())
+  kind         String    @default("sheet")
+  trigger      String?
+  started_at   DateTime  @default(now()) @db.Timestamptz(6)
+  finished_at  DateTime? @db.Timestamptz(6)
+  ok           Boolean?
+  tabs         Int?
+  rows_new     Int?
+  rows_changed Int?
+  rows_gone    Int?
+  message      String?
+
+  @@schema("core")
+}
+
+/// The underlying table does not contain a valid unique identifier and can therefore currently not be handled by Prisma Client.
+model erp_eqpt {
+  eqpt_name     String?
+  norm_name     String?
+  day_shift     Int?
+  night_shift   Int?
+  man_power_req Int?
+  status        String?
+  loaded_at     DateTime @default(now()) @db.Timestamptz(6)
+
+  @@ignore
+  @@schema("equipment")
+}
+
+/// The underlying table does not contain a valid unique identifier and can therefore currently not be handled by Prisma Client.
+model erp_line {
+  eqpt_name String?
+  norm_name String?
+  line_id   String?
+  row       Json?
+  loaded_at DateTime @default(now()) @db.Timestamptz(6)
+
+  @@ignore
+  @@schema("equipment")
+}
+
+/// The underlying table does not contain a valid unique identifier and can therefore currently not be handled by Prisma Client.
+model id_conflict {
+  ids      String?
+  problem  String?
+  detail   String?
+  built_at DateTime @default(now()) @db.Timestamptz(6)
+
+  @@ignore
+  @@schema("equipment")
+}
+
+model machine {
+  norm_name          String   @id
+  eqpt_id            String?
+  id_source          String?
+  suggested_id       String?
+  suggested_reason   String?
+  eqpt_name          String?
+  plant              String?
+  location           String?
+  div_name           String?
+  return_required    String?
+  master_row_id      BigInt?
+  erp_name           String?
+  erp_status         String?
+  day_shift          Int?
+  night_shift        Int?
+  man_power_req      Int?
+  erp_line_count     Int?
+  in_sheet_master    Boolean?
+  in_id_dump         Boolean?
+  in_erp_eqpt_master Boolean?
+  in_erp_lines       Boolean?
+  notes              String?
+  built_at           DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([eqpt_id], map: "machine_eqpt_id")
+  @@schema("equipment")
+}
+
+/// Approval actions taken in the dashboard on a LASER / UIC job (never written back to the sheet).
+/// APPROVED (also sets APPROVAL OF MD SIR = TRUE + APPROVAL DATE as a dashboard edit) | NOT_APPROVED |
+/// TO_MD (moved to MD sir) | RESET (back to pending) | NOTE (only a note on the stage)
+model job_action {
+  id        BigInt    @id @default(autoincrement())
+  row_id    BigInt
+  job_no    String?
+  action    String
+  note      String?
+  done_by   String?
+  done_at   DateTime  @default(now()) @db.Timestamptz(6)
+  sheet_row sheet_row @relation(fields: [row_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([row_id, done_at(sort: Desc)], map: "job_action_row")
+  @@schema("core")
+}
