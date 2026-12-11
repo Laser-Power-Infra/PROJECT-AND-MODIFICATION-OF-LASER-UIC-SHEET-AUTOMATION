@@ -131,7 +131,13 @@
   "_note_timing": "Every interval_minutes the groups are checked. A request is written once its sender has been quiet for settle_minutes (so text + photos + PDF come together). start_date: messages before this are ignored (main sheet already has them).",
   "renotify_ids": [
     "ACCA4213C22E222CD2F151B7A0A9635A",
-    "AC53C639898DA53CB2AFF32BEEAFD1A7"
+    "AC53C639898DA53CB2AFF32BEEAFD1A7",
+    "3EB095660BE3C4B7883BD9",
+    "AC185A140D3B2F3CC9AC49F32BE07A0E",
+    "AC833F1706C405A97ADA4097C17352F6",
+    "ACA6460439DB3437F6F3611A1F48E38F",
+    "3EB035A2E5415B15CFBCDD",
+    "ACF3834326668E9D81C185B3217B6C6F"
   ],
   "reprocess_days": 20,
   "sweep": {
@@ -232,7 +238,10 @@
     "_note": "msg id (or ID#n) -> instruction added for the AI when that message is re-run",
     "AC70C8ED3EDFE2BBACEB4422211C2D06": "this is a SECOND, separate order of 1000 kg (requester confirmed 'SECOND order' on 30-Nov and 'new approval' on 7-Dec). It is a NEW request, not an update of JOB23-03122.",
     "ACB7E2EB35D557597F066A3C781511B8#2": "the attached Excel is the cost estimate; its revised final total is the value to approve.",
-    "3EB0DAEB3464BE9FCD700D": "rate Rs 13,75,000 is valid only till end of November (requester marked it urgent on 28-Nov)."
+    "3EB0DAEB3464BE9FCD700D": "rate Rs 13,75,000 is valid only till end of November (requester marked it urgent on 28-Nov).",
+    "3EB095660BE3C4B7883BD9": "Paver block work 80000 sqft, Morseda Construction quote Rs 6/sqft + Rs 30,000 roller = Rs 5,10,000. Mohit sent site photos on 11-Dec. Enter as a NEW job.",
+    "3EB035A2E5415B15CFBCDD": "PRONAB CHAKRABORTY.jpeg is the contractor quotation for CEILING, SIDE WALL, DOOR & FIBRE SHEET LABOUR WORK AT SHED-7 (asked by the bot). This is a NEW request, not an update.",
+    "ACF3834326668E9D81C185B3217B6C6F": "Sumit Patra chased this request on 10-Dec ('Kindly approve and generate a job number') and 11-Dec ('Reminder 2'). It is a request for approval."
   },
   "dashboard": {
     "_note": "buttons on project.gmdalui.co.in (core.job_action): APPROVED -> sheet tick + group post, NOT_APPROVED -> REMARKS + group post, TO_MD -> job message ONLY to MD sir (group told after MD sir approves). The name in WhatsApp is the dashboard login's name (Shambhu da / MD sir); users maps old email logins -> name",
@@ -245,5 +254,7 @@
     "days": 20,
     "max_per_run": 10,
     "_note": "every_minutes: job rows of the last days with APPROVAL OF MD SIR TRUE whose approval was never posted in the WhatsApp group (no bot post, no Puja 'Approved .. JOB..' line) are posted in the request's group (quote + @requester), each job once"
-  }
+  },
+  "civil_hold_for_photos": false,
+  "_note_civil": "11-Dec: civil work is held in AWAITING RATE only when the quotation/rate is missing. Missing site photo / drawing -> job entered with a CHECK line for Shambhu da. true = old rule (hold until photo + drawing + quotation)."
 }

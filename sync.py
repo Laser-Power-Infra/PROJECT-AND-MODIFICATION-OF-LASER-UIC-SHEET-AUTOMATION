@@ -31,7 +31,7 @@ ALREADY_RE = re.compile(r"\b(already|alredy|allready|attached|attach|attachment|
                         r"diya|dia|bheja|bhej|present|check again|recheck)\b|\b(in|on|see) (the )?(excel|sheet|pdf|file|doc|"
                         r"document|quotation|quote|photo|image|attachment|xl|xls)\b|rate (is )?(in|there)", re.I)
 DIFFERENT_RE = re.compile(r"\b(different|another|new|separate|alag|dusra|doosra|naya|not same|other)\b", re.I)
-CHASE_RE = re.compile(r"\b(pend\w*|pand\w*|waiting|status|urgent\w*|approv\w*|aproval)\b", re.I)
+CHASE_RE = re.compile(r"\b(pend\w*|pand\w*|waiting|status|urgent\w*|approv\w*|aproval|remind\w*|job\s*(no|number))\b", re.I)
 REVIEW_HEADER = ["Time", "Group", "Requested by", "Target tab", "Why review", "DATE", "EQUIPMENT", "WORK DESCRIPTION (SHORT)",
                  "APPROVED VALUE", "DETAILS OF JOB", "APPROVAL TYPE", "WORK TYPE", "ACCOUNT POSTING TYPE", "Flags / check",
                  "Status", "Msg ids"]
@@ -602,8 +602,14 @@ class Runner:
             except Exception as e:
                 log("CHASE FETCH FAILED", repr(e)[:120])
                 return
+            byid = {m["id"]: m for m in old}
+            for _ in range(4):                 # "Reminder 2" -> "Kindly approve" -> the request: follow the chain
+                qm = byid.get(quoted)
+                if not (qm and qm.get("quoted") and not qm["is_media"] and len(qm["text"]) < 150 and CHASE_RE.search(qm["text"])):
+                    break
+                quoted = qm["quoted"]
             reqs = []
-            for ob in bundles_of(old, self.cfg["bundle_gap_minutes"]):
+            for ob in ([] if quoted in self.jobs else bundles_of(old, self.cfg["bundle_gap_minutes"])):
                 if quoted and any(m["id"] == quoted for m in ob):
                     reqs = [ob]
                     break
@@ -611,11 +617,14 @@ class Runner:
                     continue
                 if self.is_request(ob):
                     reqs.append(ob)
-            if not reqs:
+            if quoted in self.jobs:
+                reqs = [None]
+            elif not reqs:
                 self.write_log(g, b, "CHASE - NO EARLIER REQUEST FOUND", summary=m0["text"][:150], check="CHECK")
                 return
             target = reqs[-1]
-            job = next((self.jobs[m["id"]]["job"] for m in target if m["id"] in self.jobs), "")
+            job = self.jobs[quoted]["job"] if target is None else \
+                next((self.jobs[m["id"]]["job"] for m in target if m["id"] in self.jobs), "")
         chased = self.router.st.setdefault("chased", {})
         tid = job or target[0]["id"]
         if time.time() - chased.get(tid, 0) < self.cfg.get("chase_gap_hours", 12) * 3600:
@@ -797,7 +806,12 @@ class Runner:
         if not has_media and not JOB_RE.search(texts) and not (force or renotify or reviewed) and len(texts) < 250 \
                 and says_present and self.recheck_reply(g, b):
             return                         # "rate already given / see the excel" -> earlier request checked again
-        if not has_media and not JOB_RE.search(texts) and (len(texts) < 20 or all(w in FILLER for w in ws)):
+        if not (force or renotify or reviewed) and not JOB_RE.search(texts) and any(m.get("quoted") for m in b) \
+                and (has_media or len(texts) >= 20) and not (len(texts) < 150 and CHASE_RE.search(texts) and not has_media) \
+                and self.recheck_reply(g, b):
+            return                         # photos / quotation sent as a reply to the request or to the bot's ask
+        quoted_chase = any(m.get("quoted") for m in b) and len(texts) < 150 and CHASE_RE.search(texts)
+        if not has_media and not JOB_RE.search(texts) and (len(texts) < 20 or all(w in FILLER for w in ws) or quoted_chase):
             if CHASE_RE.search(texts) and not (force or renotify or reviewed):
                 self.chase(g, b)           # "approval pending" -> recheck the sender's earlier request
             return                         # ok / thanks / emoji
@@ -819,6 +833,9 @@ class Runner:
         if x["kind"] == "other":           # logged so the msg id is "done" -> never sent to AI again
             self.write_log(g, b, "CHAT (no action)", summary=x.get("summary") or texts[:150])
             return
+        if x["kind"] == "update" and (force or renotify) and x.get("work_description") and not (
+                x["job_no"] or any(m.get("quoted") in self.jobs for m in b)):
+            x["kind"] = "new_request"      # re-run of a request that never got a job -> enter it
         if x["kind"] == "update" and force and x.get("work_description") and x.get("approved_value"):
             x["kind"] = "new_request"      # re-run asked as a NEW job -> never folded into the old job
         if x["kind"] == "update":
@@ -873,7 +890,9 @@ class Runner:
             x["approval_type"] = "STORE ISSUE"
             x["missing"] = [m for m in x.get("missing") or [] if m.lower() not in ("rate", "vendor", "quotation")]
         missing = [s.lower() for s in x.get("missing") or []]
-        civil_gap = cat == "CIVIL" and any(k in missing for k in ("photo", "drawing", "quotation"))      # R3
+        civil_need = ("photo", "drawing", "quotation") if self.cfg.get("civil_hold_for_photos") else ("quotation",)
+        civil_gap = cat == "CIVIL" and any(k in missing for k in civil_need) and not value                # R3
+        civil_check = [k for k in ("photo", "drawing") if cat == "CIVIL" and k in missing and not civil_gap]
         if not store_issue and (value in (None, 0) or "rate" in missing or civil_gap):                # R2 / R3
             tab, hr = t["awaiting_rate"], t["awaiting_rate_header_row"]
             hit = self.already_in_sheet(tab, x, hr, desc_h="ITEM", val_h="-", det_h="RATE / SUPPLIER", job_h="JOB NO (AFTER ENTRY)",
@@ -926,6 +945,8 @@ class Runner:
             flags.append(f"AUTO-APPROVE RULE ({auto})")
         if stock_txt:
             flags.append(f"STOCK: {stock_txt} - buy only balance")
+        if civil_check:
+            flags.append("CHECK: no site " + " / ".join(civil_check) + " given (quotation is there)")
         if x.get("stock_by_name"):
             flags.append(f"CHECK: STOCK (no item code, matched by name): {x['stock_by_name']} - confirm with store before buying")
         last_txt, suggestion = self.last_rates(x, g["unit"])                                           # R9 / R10

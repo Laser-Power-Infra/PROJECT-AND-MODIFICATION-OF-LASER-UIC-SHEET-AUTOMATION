@@ -160,7 +160,7 @@ class Router:
 
     def add_awaiting(self, a):
         """a: tab, row, gid, phone, requester, item, civil, date."""
-        a.update(last_followup=time.time(), count=0)
+        a.update(last_followup=0, count=0)        # first "please share" goes out on the next cycle, not after 24h
         self.st["awaiting"].append(a)
         self.save()
 
