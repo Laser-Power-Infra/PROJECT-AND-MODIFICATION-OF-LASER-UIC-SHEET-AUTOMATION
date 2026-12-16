@@ -3,6 +3,7 @@ import { useRouter } from "next/navigation";
 import { Fragment, useEffect, useState } from "react";
 import type { BoardJob } from "@/lib/repo/board";
 import { allowed } from "@/lib/roles";
+import JobTrace from "./JobTrace";
 
 const TONE: Record<string, string> = {
   PENDING: "var(--warn)", "WITH MD SIR": "#7c3aed", "NOT APPROVED": "var(--bad)", APPROVED: "var(--accent)",
@@ -14,6 +15,21 @@ const LABEL: Record<string, string> = {
 };
 
 const money = (n: number | null) => (n == null ? "–" : "₹" + n.toLocaleString("en-IN", { maximumFractionDigits: 0 }));
+
+/** Where the job is now, and since how many days. */
+const NOW: Record<string, string> = {
+  PENDING: "Waiting for approval", "WITH MD SIR": "Waiting for MD sir", "NOT APPROVED": "Stopped", APPROVED: "Approved, work running",
+};
+function WhereNow({ j }: { j: BoardJob }) {
+  if (!NOW[j.status]) return <span className="muted">–</span>;
+  const d = j.wait_days == null ? null : Math.max(0, j.wait_days);
+  return (
+    <>
+      <div>{NOW[j.status]}</div>
+      <div className="text-[11px] muted">{d == null ? "date not known" : d === 0 ? "since today" : d === 1 ? "since 1 day" : `since ${d.toLocaleString("en-IN")} days`}</div>
+    </>
+  );
+}
 
 export function StatusChip({ status }: { status: string }) {
   const c = TONE[status] ?? "var(--muted)";
@@ -33,6 +49,7 @@ export default function JobList({ rows, role }: { rows: BoardJob[]; role: string
             <th className="px-3 py-2 text-right">Value</th>
             <th className="px-3 py-2">Requested by</th>
             <th className="px-3 py-2">Status / note</th>
+            <th className="px-3 py-2">Where now</th>
             <th className="px-3 py-2">Action</th>
           </tr>
         </thead>
@@ -55,13 +72,14 @@ export default function JobList({ rows, role }: { rows: BoardJob[]; role: string
                   <StatusChip status={j.status} />
                   {j.note ? <div className="mt-1 line-clamp-2 text-[11px] muted" title={j.note}>📝 {j.note}</div> : null}
                 </td>
+                <td className="whitespace-nowrap px-3 py-2 text-[12px]"><WhereNow j={j} /></td>
                 <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
                   {OPEN.has(j.status) ? <Actions job={j} can={allowed(role, j.status)} role={role} /> : null}
                 </td>
               </tr>
               {open === j.row_id ? (
                 <tr className="border-t line bg-[#fbfcfe]">
-                  <td colSpan={6} className="px-3 py-3"><Details job={j} can={allowed(role, j.status)} /></td>
+                  <td colSpan={7} className="px-3 py-3"><Details job={j} can={allowed(role, j.status)} role={role} /></td>
                 </tr>
               ) : null}
             </Fragment>
@@ -131,7 +149,7 @@ function Actions({ job, can, role }: { job: BoardJob; can: string[]; role: strin
 type Hist = { id: number; action: string; note: string | null; by: string | null; at: string; sent: string | null; sentOk: boolean };
 
 /** Expanded row: all job fields, note box, history of actions. */
-function Details({ job, can }: { job: BoardJob; can: string[] }) {
+function Details({ job, can, role }: { job: BoardJob; can: string[]; role: string }) {
   const router = useRouter();
   const [hist, setHist] = useState<Hist[] | null>(null);
   const [note, setNote] = useState("");
@@ -152,6 +170,8 @@ function Details({ job, can }: { job: BoardJob; can: string[] }) {
     <div><div className="text-[11px] muted">{k}</div><div className="font-medium">{v ?? "–"}</div></div>
   );
   return (
+    <div className="sticky left-3 max-w-[calc(100vw-6rem)] space-y-4">
+    <JobTrace key={job.status} rowId={job.row_id} role={role} tick={tick} />
     <div className="grid gap-4 lg:grid-cols-3">
       <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-[12.5px] lg:col-span-2">
         {field("Register", job.book)}
@@ -174,8 +194,8 @@ function Details({ job, can }: { job: BoardJob; can: string[] }) {
           ) : null}
         </div>
         {err ? <div className="text-[11px]" style={{ color: "var(--bad)" }}>{err}</div> : null}
-        <div className="text-[12px] font-semibold">History</div>
-        {hist === null ? <div className="text-[12px] muted">Loading…</div> : !hist.length ? <div className="text-[12px] muted">No actions yet</div> : (
+        <div className="text-[12px] font-semibold">Buttons pressed here</div>
+        {hist === null ? <div className="text-[12px] muted">Loading…</div> : !hist.length ? <div className="text-[12px] muted">None yet</div> : (
           <ul className="space-y-1 text-[12px]">
             {hist.map((h) => (
               <li key={h.id} className="border-l-2 line pl-2">
@@ -188,6 +208,7 @@ function Details({ job, can }: { job: BoardJob; can: string[] }) {
           </ul>
         )}
       </div>
+    </div>
     </div>
   );
 }

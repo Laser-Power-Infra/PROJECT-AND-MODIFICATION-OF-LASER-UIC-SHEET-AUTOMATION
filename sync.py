@@ -13,7 +13,7 @@ import traceback
 import zlib
 
 import ai
-from common import load_config, read_state, write_state
+from common import load_config, pg_db, pg_url, read_state, write_state
 from gsheet import Sheet, norm
 from erp import item_code
 from wa import Evolution
@@ -59,6 +59,23 @@ def office_note(m, text):
     """An instruction for the AI added to a bundle (reprocess note / "new job" re-run); never sent anywhere."""
     return dict(m, id=f"note-{zlib.crc32(text.encode()):08x}", text="NOTE FROM OFFICE: " + text, is_media=False, type="text",
                 file="", quoted="", quoted_text="", from_me=False)
+
+
+def save_msg_times(msgs):
+    """Exact WhatsApp time of the messages -> trace.wa_msg ("request received" on the dashboard). Never stops the bot."""
+    vals = [(m["id"], m["ts"]) for m in msgs if m.get("id") and m.get("ts") and not str(m["id"]).startswith("note-")]
+    if not vals or not pg_url():
+        return
+    try:
+        import psycopg2
+        con = psycopg2.connect(pg_url() + "/" + pg_db(), connect_timeout=10)
+        try:
+            with con, con.cursor() as c:
+                c.executemany("INSERT INTO trace.wa_msg (msg_id, sent_at) VALUES (%s, to_timestamp(%s)) ON CONFLICT DO NOTHING", vals)
+        finally:
+            con.close()
+    except Exception as e:
+        log("MSG TIME NOT SAVED", repr(e)[:120])
 
 
 def log(*a):
@@ -305,6 +322,7 @@ class Runner:
         log("LOG", rec[4:11])
         if not DRY:
             self.sheet.append(self.cfg["tabs"]["log"], [rec])
+            save_msg_times(b)
 
     def locate_job(self, job):
         """JOB NO -> (tab, row); the three JOB NO columns are read once per run."""

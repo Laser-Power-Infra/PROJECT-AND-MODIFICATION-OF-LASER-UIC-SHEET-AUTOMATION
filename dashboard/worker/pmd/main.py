@@ -9,7 +9,7 @@ import sys
 import time
 import traceback
 
-from . import config, db, equipment, mirror
+from . import config, db, equipment, items, mirror
 
 
 def _run(con, kind, trigger, fn):
@@ -42,8 +42,10 @@ def cycle(con, trigger, with_erp=False):
     ok = _run(con, "sheet", trigger, lambda: mirror.sync(con))
     if with_erp:
         _run(con, "erp", trigger, lambda: equipment.refresh_erp(con))
+        _run(con, "erp-items", trigger, lambda: items.refresh_erp(con))
     if ok or with_erp:
         _run(con, "equipment", trigger, lambda: equipment.build(con))
+        _run(con, "job-items", trigger, lambda: items.parse_jobs(con))
 
 
 def main():

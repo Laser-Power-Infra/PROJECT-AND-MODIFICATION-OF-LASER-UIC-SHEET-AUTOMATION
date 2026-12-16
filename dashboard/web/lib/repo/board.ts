@@ -47,6 +47,7 @@ export interface BoardJob {
   note: string | null;
   note_by: string | null;
   note_at: string | null;
+  wait_days: number | null;   // days in the present stage
 }
 
 export const PAGE_SIZE = 50;
@@ -54,7 +55,7 @@ export const PAGE_SIZE = 50;
 // status: closed/cancelled from the sheet; then MD approval; then the last dashboard action
 const BASE = `
 WITH act AS (
-  SELECT DISTINCT ON (row_id) row_id, action FROM core.job_action
+  SELECT DISTINCT ON (row_id) row_id, action, done_at FROM core.job_action
   WHERE action IN ('APPROVED','NOT_APPROVED','TO_MD','RESET') ORDER BY row_id, done_at DESC
 ), lastnote AS (
   SELECT DISTINCT ON (row_id) row_id, note, done_by, done_at FROM core.job_action
@@ -71,7 +72,10 @@ WITH act AS (
               WHEN act.action = 'NOT_APPROVED' THEN 'NOT APPROVED'
               WHEN act.action = 'TO_MD' THEN 'WITH MD SIR'
               ELSE 'PENDING' END AS status,
-         n.note, n.done_by AS note_by, to_char(n.done_at AT TIME ZONE 'Asia/Kolkata', 'DD-Mon HH24:MI') AS note_at
+         n.note, n.done_by AS note_by, to_char(n.done_at AT TIME ZONE 'Asia/Kolkata', 'DD-Mon HH24:MI') AS note_at,
+         ((now() AT TIME ZONE 'Asia/Kolkata')::date - CASE WHEN v.md_approved THEN v.approval_date
+              WHEN act.action IN ('TO_MD', 'NOT_APPROVED') THEN (act.done_at AT TIME ZONE 'Asia/Kolkata')::date
+              ELSE v.job_date END) AS wait_days
   FROM app.v_job v
   LEFT JOIN act ON act.row_id = v.row_id
   LEFT JOIN lastnote n ON n.row_id = v.row_id
@@ -101,7 +105,7 @@ export async function listJobs(unit: string, f: Filters) {
   const page = Math.max(1, f.page || 1);
   const rows = await prisma.$queryRawUnsafe<(BoardJob & { job_date_txt: string | null })[]>(
     `${BASE} SELECT row_id, job_no, job_date_txt, book, equipment, eqpt_id, location, description, details, approved_value,
-            requester, work_type, approval_type, work_order_no, material_po_no, approval_date, status, note, note_by, note_at
+            requester, work_type, approval_type, work_order_no, material_po_no, approval_date, status, note, note_by, note_at, wait_days
      FROM b ${w.sql}
      ORDER BY (status IN ('PENDING','WITH MD SIR','NOT APPROVED')) DESC, job_date DESC NULLS LAST, job_no DESC
      LIMIT ${PAGE_SIZE} OFFSET ${(page - 1) * PAGE_SIZE}`,
