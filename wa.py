@@ -20,7 +20,8 @@ class Evolution:
 
     def _post(self, path, body):
         r = requests.post(f"{self.base}{path}/{self.inst}", json=body, headers=self.h, timeout=90)
-        r.raise_for_status()
+        if r.status_code >= 400:   # keep Evolution's reason (e.g. "exists": false) in the log, not just the code
+            raise requests.HTTPError(f"{r.status_code} {path}: {r.text[:300]}", response=r)
         return r.json()
 
     def messages(self, gid, since_ts, field="remoteJid"):
@@ -50,8 +51,9 @@ class Evolution:
     def send(self, to, text, mentioned=None, quoted_id=None, quoted_text=""):
         """Send a text to a number ("9198...") or group jid. Returns the sent message id."""
         body = {"number": to, "text": text}
-        if mentioned:
-            body["mentioned"] = [m for m in mentioned if m]
+        ment = [m for m in (mentioned or []) if is_phone(m)]   # LID ids / names make Evolution answer 400
+        if ment:
+            body["mentioned"] = ment
         if quoted_id:
             body["quoted"] = {"key": {"id": quoted_id}, "message": {"conversation": quoted_text or "."}}
         r = self._post("/message/sendText", body)
@@ -64,6 +66,12 @@ class Evolution:
             return b.get("mimetype") or "image/jpeg", base64.b64decode(b["base64"])
         except Exception:
             return None
+
+
+def is_phone(x):
+    """A real WhatsApp number (digits only, 10-13 long). LID ids are longer, names are not digits."""
+    d = str(x or "").split("@")[0].lstrip("+")
+    return d.isdigit() and 10 <= len(d) <= 13 and not str(x).endswith("@lid")
 
 
 def simplify(m):

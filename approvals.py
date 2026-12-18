@@ -9,6 +9,7 @@ import re
 import time
 
 from ai import inr
+from wa import is_phone
 from common import people_from_env, read_state, write_state, SECRETS
 import json
 
@@ -614,14 +615,20 @@ class Router:
                 keep.append(a)
                 continue
             need = "rate / quotation" + (" and site photo + drawing" if a.get("civil") else "")
-            tag = f"@{a['phone']}" if a.get("phone") else a.get("requester", "")
+            ph = a.get("phone") if is_phone(a.get("phone")) else ""
+            tag = f"@{ph}" if ph else (a.get("requester") or "")
             if self.send(a["gid"], f"{tag} please share {need} for \"{a['item']}\" so it can be sent for approval.",
-                         mentioned=[a.get("phone")], what="AWAITING FOLLOW-UP"):
-                a["last_followup"], a["count"] = now, a["count"] + 1
+                         mentioned=[ph] if ph else None, what="AWAITING FOLLOW-UP"):
+                a["last_followup"], a["count"], a["fails"] = now, a["count"] + 1, 0
                 if not self.r.dry:
                     old = val("REMINDERS SENT (DATES)")
                     self.r.sheet.write_row(a["tab"], a["row"], {"Reminders sent (dates)": (old + ", " if old else "") +
                                                                 dt.date.today().strftime("%d-%b-%y")}, header_row=hr)
+            else:                                      # failed: retry next cycle, but after 3 fails wait for the next 24h slot
+                a["fails"] = a.get("fails", 0) + 1
+                if a["fails"] >= 3:
+                    self.r.log("FOLLOW-UP PAUSED 24h", a.get("tab", ""), a.get("row", ""), (a.get("item") or "")[:60])
+                    a["last_followup"], a["fails"] = now, 0
             keep.append(a)
         self.st["awaiting"] = keep
 
