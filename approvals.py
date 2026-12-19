@@ -529,17 +529,21 @@ class Router:
         """Unquoted 'Approved' from an approver: his texts of the last 30 min must point at exactly ONE open job
         (best match >= 2 words incl. a machine/number word, next best clearly lower). Else '' -> guide 6.2 flag."""
         ctx = " ".join(t for _, t in self.st.get("recent_txt", {}).get(lvl, []))
+        return self.match_job(ctx, with_md=(lvl == "md"))
+
+    def match_job(self, ctx, with_md=False):
+        """Text that names the work -> the ONE open job it fits, else ''."""
         k = self._keys(ctx)
         if len(k) < 2:
             return ""
         scored = []
         for j in self.st["jobs"].values():
-            if j["status"] not in OPEN or j["status"] == "WITH_MD" and lvl != "md":
+            if j["status"] not in OPEN or j["status"] == "WITH_MD" and not with_md:
                 continue
             hit = k & self._keys(j.get("item", ""))
             scored.append((len(hit), any(ch.isdigit() for w in hit for ch in w), j["job"]))
         scored.sort(reverse=True)
-        if not scored or scored[0][0] < 2 or not scored[0][1]:
+        if not scored or scored[0][0] < 2 or (not scored[0][1] and scored[0][0] < 3):
             return ""
         if len(scored) > 1 and scored[1][0] >= scored[0][0] - 1:
             return ""

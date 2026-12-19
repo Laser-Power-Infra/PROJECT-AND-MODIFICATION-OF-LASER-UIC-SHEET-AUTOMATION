@@ -238,9 +238,13 @@
     "usd_to_inr": 85,
     "warn_percent": 95
   },
+  "group_approvers": {
+    "_note": "WhatsApp LID -> name. Their 'Approved (by MD sir on phone)' ON a request / bot message in a group approves that job",
+    "205591695888615": "Sanjay"
+  },
   "reprocess_notes": {
     "_note": "msg id (or ID#n) -> instruction added for the AI when that message is re-run",
-    "ACD9E236CC8C7686AF8BCBB1903603AA": "Requester confirmed on 18-Dec: his item is code C20700002 (WEIGH SCALE 1000 KG, platform 2m x 2m); ST0300378 is a different item and C20700002 is not in any store. This is a PURCHASE request for item no 1 only.",
+    "ACD9E236CC8C7686AF8BCBB1903603AA": "STOCK DISPUTED: requester confirmed on 18-Dec: his item is code C20700002 (WEIGH SCALE 1000 KG, platform 2m x 2m); ST0300378 is a different item and C20700002 is not in any store. This is a PURCHASE request for item no 1 only.",
     "AC70C8ED3EDFE2BBACEB4422211C2D06": "this is a SECOND, separate order of 1000 kg (requester confirmed 'SECOND order' on 30-Nov and 'new approval' on 7-Dec). It is a NEW request, not an update of JOB23-03122.",
     "ACB7E2EB35D557597F066A3C781511B8#2": "the attached Excel is the cost estimate; its revised final total is the value to approve.",
     "3EB0DAEB3464BE9FCD700D": "rate Rs 13,75,000 is valid only till end of November (requester marked it urgent on 28-Nov).",

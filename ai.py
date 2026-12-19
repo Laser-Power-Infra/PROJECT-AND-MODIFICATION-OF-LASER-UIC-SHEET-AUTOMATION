@@ -165,12 +165,17 @@ def extract(cfg, unit, group_name, bundle, media):
     if cost_today(cfg) >= usd:
         raise LimitHit(f"AI daily limit ${usd} reached - will continue tomorrow")
     if ai_key().startswith("sk-ant-"):
-        try:
-            x = _extract_claude(cfg, unit, group_name, bundle, media)
-        except CreditOut as e:                   # Claude account empty -> Gemini; both empty -> queue waits
+        x, why = None, []
+        for k in claude_keys():                  # 1st Claude key empty -> 2ND_ANTHROPIC_API_KEY -> Gemini -> queue waits
+            try:
+                x = _extract_claude(cfg, unit, group_name, bundle, media, key=k)
+                break
+            except CreditOut as e:
+                why.append(str(e)[:120])
+        if x is None:
             if not os.getenv("GEMINI_API_KEY"):
-                raise
-            x = _extract_gemini_or_pause(cfg, unit, group_name, bundle, media, str(e))
+                raise CreditOut(" | ".join(why))
+            x = _extract_gemini_or_pause(cfg, unit, group_name, bundle, media, " | ".join(why))
     else:
         x = _extract_gemini_or_pause(cfg, unit, group_name, bundle, media, "")
     cache[key] = x
@@ -275,11 +280,20 @@ def _claude_call(client, cfg, model, effort, user_content, schema_):
     return client.messages.create(**kw)
 
 
-def _extract_claude(cfg, unit, group_name, bundle, media):
+def claude_keys():
+    """ANTHROPIC_API_KEY (or secrets/key.txt) first, then 2ND_ANTHROPIC_API_KEY when the first one's credit is used up."""
+    out = [ai_key()]
+    k2 = (os.getenv("2ND_ANTHROPIC_API_KEY") or "").strip()
+    if k2.startswith("sk-ant-") and k2 not in out:
+        out.append(k2)
+    return out
+
+
+def _extract_claude(cfg, unit, group_name, bundle, media, key=None):
     """Cheap model first; the stronger model only when the cheap answer is shaky or the money is big."""
     import anthropic
     c = cfg.get("claude") or {}
-    client = anthropic.Anthropic(api_key=ai_key(), max_retries=4)
+    client = anthropic.Anthropic(api_key=key or ai_key(), max_retries=4)
     lines = []
     for m in bundle:
         t = m["text"] or (f"[{m['type']} {m['file']}]" if m["is_media"] else "")

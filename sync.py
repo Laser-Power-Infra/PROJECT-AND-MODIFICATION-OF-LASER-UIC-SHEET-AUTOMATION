@@ -31,6 +31,9 @@ ALREADY_RE = re.compile(r"\b(already|alredy|allready|attached|attach|attachment|
                         r"diya|dia|bheja|bhej|present|check again|recheck)\b|\b(in|on|see) (the )?(excel|sheet|pdf|file|doc|"
                         r"document|quotation|quote|photo|image|attachment|xl|xls)\b|rate (is )?(in|there)", re.I)
 DIFFERENT_RE = re.compile(r"\b(different|another|new|separate|alag|dusra|doosra|naya|not same|other)\b", re.I)
+NOT_STOCK_RE = re.compile(r"(different|wrong|another|other)\s+(item|code|material)|item\s*code\b.*\b(different|wrong)|"
+                          r"not\s+(in|available|there)\b|no\s+stock|not\s+in\s+(any|the)?\s*(store|godown)|godown.*\bnot\b|"
+                          r"store\s+(me|mein)\s+nahi|nahi\s+hai", re.I)
 CHASE_RE = re.compile(r"\b(pend\w*|pand\w*|waiting|status|urgent\w*|approv\w*|aproval|remind\w*|job\s*(no|number))\b", re.I)
 REVIEW_HEADER = ["Time", "Group", "Requested by", "Target tab", "Why review", "DATE", "EQUIPMENT", "WORK DESCRIPTION (SHORT)",
                  "APPROVED VALUE", "DETAILS OF JOB", "APPROVAL TYPE", "WORK TYPE", "ACCOUNT POSTING TYPE", "Flags / check",
@@ -576,7 +579,13 @@ class Runner:
                     want.add(qm["quoted"])             # bot reply quoted the original request
             else:
                 want.add(q)
-        if not (want or to_bot or ALREADY_RE.search(texts)):
+        tag = f"@{b[0]['phone']}" if b[0].get("phone") else "\x00"
+        stock_dispute = bool(NOT_STOCK_RE.search(texts)) and any(
+            m["from_me"] and "is available in stock" in m["text"] and tag in m["text"]
+            and 0 < b[0]["ts"] - m["ts"] < 3 * 86400 for m in allm)
+        if stock_dispute:                      # "my item code is different / not in store" -> his request as a purchase
+            force, want = True, set()
+        if not (want or to_bot or ALREADY_RE.search(texts) or stock_dispute):
             return False
         old = [m for m in allm if not m["from_me"] and m["ts"] < b[0]["ts"]]
         bundles = bundles_of(old, self.cfg["bundle_gap_minutes"])
@@ -596,10 +605,54 @@ class Runner:
                        check="earlier request: " + " ".join(m["id"] for m in target))
         ids = {m["id"] for m in target}
         extra = [dict(m, quoted_text="") if force else m for m in b if m["id"] not in ids]
-        if force:
+        if stock_dispute:
+            extra.append(office_note(b[-1], "STOCK DISPUTED: the requester says the item the bot found in store is a "
+                                             "different item / not in any store. This is a PURCHASE request (kind new_request); "
+                                             "use the item code the requester gave."))
+        elif force:
             extra.append(office_note(b[-1], "the requester says this is a NEW, separate request (not the job already "
                                              "in the sheet). Treat it as kind new_request, not an update."))
         self.handle(g, target + extra, force=force, renotify=not force)
+        return True
+
+    def group_approval(self, g, b):
+        """config group_approvers {lid: name}: a senior writes "Approved (by MD sir on phone)" ON a request / bot
+        message in the group (18-Dec-26 Sanjay on Building-C). The job = JOB no in the quoted text, else the job of
+        the quoted request, else the ONE open job its words fit. Not found -> False (normal handling)."""
+        from approvals import classify, ASKING
+        texts = " ".join(m["text"] for m in b)
+        if classify(texts) != "APPROVED" or ASKING.search(texts) or len(texts) > 150:
+            return False
+        q = next((m["quoted"] for m in b if m.get("quoted")), None)
+        if not q:
+            return False
+        name = self.cfg["group_approvers"][b[0]["sender"]]
+        job = self.jobs[q]["job"] if q in self.jobs else ""
+        if not job:
+            try:
+                allm = self.evo.messages(g["gid"], int(time.time()) - self.cfg.get("chase_days", 30) * 86400)
+            except Exception as e:
+                log("GROUP APPROVAL FETCH FAILED", repr(e)[:120])
+                return False
+            byid = {m["id"]: m for m in allm}
+            qm = byid.get(q) or {}
+            bundle = next((ob for ob in bundles_of([m for m in allm if not m["from_me"]], self.cfg["bundle_gap_minutes"])
+                           if any(m["id"] == q for m in ob)), [qm] if qm else [])
+            job = next((self.jobs[m["id"]]["job"] for m in bundle if m["id"] in self.jobs), "")
+            ctx = " ".join(f"{m.get('text', '')} {m.get('file', '')}" for m in bundle)
+            jm = JOB_RE.search(ctx + " " + (qm.get("quoted_text") or ""))
+            job = job or (jm.group(0).upper() if jm else "") or self.router.match_job(ctx, with_md=True)
+        if not job:
+            return False
+        md = re.search(r"\b(md|deepak)\b", texts, re.I)
+        by = f"MD sir (on phone, per {name})" if md else name
+        try:
+            j = self.router.dashboard_job(job)
+        except ValueError:
+            return False
+        self.write_log(g, b, f"GROUP APPROVAL ({name})", job=job, summary=texts[:150])
+        self.router.decide(j, "APPROVED", by, texts, b[0]["date"], mid=b[0]["id"])
+        self.router.save()
         return True
 
     def chase(self, g, b):
@@ -819,6 +872,8 @@ class Runner:
             if not self.handle_approval(g, b) and texts:
                 self.write_log(g, b, "NOTE (approver)", summary=texts[:200])
             return
+        if b[0]["sender"] in (self.cfg.get("group_approvers") or {}) and not has_media and self.group_approval(g, b):
+            return                         # "Approved by MD sir on phone" from a senior, on a request -> job approved
         ws = re.findall(r"[a-z']+", texts.lower())
         says_present = ALREADY_RE.search(texts) or (DIFFERENT_RE.search(texts) and any(m.get("quoted") for m in b))
         if not has_media and not JOB_RE.search(texts) and not (force or renotify or reviewed) and len(texts) < 250 \
@@ -895,6 +950,9 @@ class Runner:
 
         t = self.cfg["tabs"]
         stock_txt, stock_full = self.stock_check(x)                                                   # R4
+        if stock_full and any(m["text"].startswith("NOTE FROM OFFICE: STOCK DISPUTED") for m in b):
+            stock_full = False                 # requester said the store item is a different one -> purchase job
+            stock_txt = f"requester says NOT in store / different item (bot matched: {stock_txt}) - check"
         if stock_full:
             self.stock_available(g, b, x, stock_txt)
             self.recent.append({"key": key, "unit": g["unit"], "ts": now, "value": val, "words": sorted(mine), "job": "stock"})
