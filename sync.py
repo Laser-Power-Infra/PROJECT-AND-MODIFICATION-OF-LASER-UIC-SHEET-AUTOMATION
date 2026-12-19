@@ -1331,6 +1331,12 @@ class Runner:
                 log("AI PAUSED", str(e))
                 if isinstance(e, ai.BudgetHit):
                     self.router.budget_alert(str(e))
+                if isinstance(e, ai.CreditOut) and time.time() - self.router.st.get("credit_alert", 0) > 6 * 3600:
+                    self.router.st["credit_alert"] = time.time()
+                    self.router.alert(f"AI credit EMPTY - WhatsApp requests are waiting (not lost), "
+                                      f"{len(q['items'])} in queue. Add Anthropic credit (or raise the Gemini spend cap). {str(e)[:200]}")
+                    self.router.save()
+                self.work_replies(q)                     # approver replies need no AI: never blocked by a paused request
                 return                                   # waits in the queue, nothing lost
             except Exception as e:
                 it["tries"] += 1
@@ -1360,6 +1366,20 @@ class Runner:
                 write_state("jobs.json", self.jobs)
                 write_state("recent.json", self.recent)
                 self.router.save()
+
+    def work_replies(self, q):
+        """AI paused: still apply approver 1:1 replies (plain code); failed ones stay for the normal retry."""
+        for it in [x for x in q["items"] if x["kind"] == "reply"]:
+            try:
+                self.router.process_reply(it["lvl"], it["msgs"][0])
+            except Exception as e:
+                log("ERROR", it.get("lvl"), it["msgs"][0]["id"], "reply while AI paused", repr(e))
+                continue
+            q["items"].remove(it)
+            q["done"].extend(m["id"] for m in it["msgs"])
+        self.save_queue(q)
+        if not DRY:
+            self.router.save()
 
     def run(self):
         q = self.load_queue()

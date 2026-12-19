@@ -2,6 +2,7 @@
 import base64
 import re
 import json
+import os
 import time
 
 import requests
@@ -137,6 +138,11 @@ class BudgetHit(Exception):
     """Monthly AI budget (rupees) used up - AI paused until next month or until the limit is raised."""
 
 
+class CreditOut(LimitHit):
+    """AI account out of credit / key refused (Claude and Gemini) - the request waits in the queue, nothing is
+    dropped; it is read as soon as credit is added (18-Dec-26: 5 requests were lost as NOT READ)."""
+
+
 def extract(cfg, unit, group_name, bundle, media):
     """Cached: a bundle that is retried after an error is never sent to Gemini twice."""
     import hashlib                       # files / office notes are part of the key: a re-run with new reading is not served stale
@@ -159,12 +165,33 @@ def extract(cfg, unit, group_name, bundle, media):
     if cost_today(cfg) >= usd:
         raise LimitHit(f"AI daily limit ${usd} reached - will continue tomorrow")
     if ai_key().startswith("sk-ant-"):
-        x = _extract_claude(cfg, unit, group_name, bundle, media)
+        try:
+            x = _extract_claude(cfg, unit, group_name, bundle, media)
+        except CreditOut as e:                   # Claude account empty -> Gemini; both empty -> queue waits
+            if not os.getenv("GEMINI_API_KEY"):
+                raise
+            x = _extract_gemini_or_pause(cfg, unit, group_name, bundle, media, str(e))
     else:
-        x = _extract(cfg, unit, group_name, bundle, media)
+        x = _extract_gemini_or_pause(cfg, unit, group_name, bundle, media, "")
     cache[key] = x
     CACHE.write_text(json.dumps(dict(list(cache.items())[-500:])), encoding="utf-8")
     return x
+
+
+BILLING = re.compile(r"credit balance|billing|spending cap|spend cap|quota|insufficient|payment|"
+                     r"invalid x-api-key|authentication|permission", re.I)
+
+
+def _extract_gemini_or_pause(cfg, unit, group_name, bundle, media, why):
+    """Gemini; when its account is out of money / key refused -> CreditOut (the request waits in the queue)."""
+    try:
+        return _extract(cfg, unit, group_name, bundle, media)
+    except requests.HTTPError as e:
+        body = e.response.text[:300] if e.response is not None else str(e)
+        code = e.response.status_code if e.response is not None else 0
+        if code in (401, 402, 403) or (code == 429 and BILLING.search(body)):
+            raise CreditOut(((why + " | ") if why else "") + f"Gemini {code}: {body[:150]}")
+        raise
 
 
 def _extract(cfg, unit, group_name, bundle, media):
@@ -275,8 +302,14 @@ def _extract_claude(cfg, unit, group_name, bundle, media):
     def run(model, effort):
         try:
             r = _claude_call(client, cfg, model, effort, content, sch)
-        except anthropic.BadRequestError as e:
-            raise BadAnswer(f"Claude 400: {str(e.message)[:150]}")
+        except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as e:
+            raise CreditOut(f"Claude key refused: {str(e.message)[:150]}")
+        except anthropic.APIStatusError as e:
+            if BILLING.search(str(e.message)) and not isinstance(e, anthropic.RateLimitError) or e.status_code == 402:
+                raise CreditOut(f"Claude {e.status_code}: {str(e.message)[:150]}")
+            if isinstance(e, anthropic.BadRequestError):
+                raise BadAnswer(f"Claude 400: {str(e.message)[:150]}")
+            raise
         p = price.get(model, [0, 0])
         usd = (r.usage.input_tokens * p[0] + r.usage.output_tokens * p[1]) / 1e6
         with (STATE / "gemini_usage.jsonl").open("a", encoding="utf-8") as f:

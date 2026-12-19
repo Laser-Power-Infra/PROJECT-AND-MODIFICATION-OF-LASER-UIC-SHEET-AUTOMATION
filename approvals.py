@@ -18,6 +18,7 @@ def read_secret_json(name):
     p = SECRETS / name
     return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
 
+ASKING = re.compile(r"approval\s+(is\s+)?(required|needed|pending)|(kindly|please|pls)\s+approve|need\s+approval", re.I)
 PRIO = {"MOST_URGENT": 0, "URGENT": 1, "NORMAL": 2}
 OPEN = ("SENT_L1", "ESCALATED", "WITH_MD")          # WITH_MD = moved to MD sir from the dashboard
 
@@ -467,6 +468,8 @@ class Router:
         """One approver 1:1 message from the queue. Raises on failure -> stays in the queue and is retried."""
         name, num = self.person(lvl)
         m = dict(m, chat=num)
+        rec = self.st.setdefault("recent_txt", {}).setdefault(lvl, [])   # his last texts: context for an unquoted "Approved"
+        rec[:] = [x for x in rec if m.get("ts", 0) - x[0] < 1800][-10:] + ([[m.get("ts", 0), m["text"][:300]]] if m["text"] else [])
         ref = self.st["msgmap"].get(m["quoted"] or "") or ""
         mt = re.search(r"Ref: R-(\w+)", m.get("quoted_text") or "")
         if ref.startswith("REVIEW:") or mt:
@@ -487,6 +490,14 @@ class Router:
                              summary=m["text"][:150])
         elif job and job in self.st["jobs"]:
             self.decide(self.st["jobs"][job], classify(m["text"]), name, m["text"], m["date"], mid=m["id"])
+        elif (classify(m["text"]) == "APPROVED" and not ASKING.search(m["text"] or "")
+              and self.job_from_context(lvl, m)):
+            # not quoted, but he named the work himself just before / in the same text and only ONE open job fits
+            # (18-Dec-26: "geared motor for mst 14 kgp ..." + "Approved please issue PO" = JOB23-03218)
+            jj = self.st["jobs"][self.job_from_context(lvl, m)]
+            self.decide(jj, "APPROVED", name, m["text"], m["date"], mid=m["id"])
+            self.send(num, f"Taken as approval of {jj['job']} - {jj['item'][:80]}. "
+                           f"If this is wrong, reply Reject on the job message.", quoted_id=m["id"], what="CONTEXT APPROVAL NOTE")
         elif classify(m["text"]) == "APPROVED":
             # guide 6.2: a general "Approved" not on a job message approves nothing -> flag to MD
             open_jobs = [j["job"] for j in self.st["jobs"].values() if j["status"] in OPEN]
@@ -497,6 +508,42 @@ class Router:
             self.r.write_log({"name": f"{name} (1:1)", "unit": ""}, [m], "GENERAL APPROVAL - NOT APPLIED", summary=m["text"][:150])
         else:
             self.r.write_log({"name": f"{name} (1:1)", "unit": ""}, [m], "APPROVER MSG (no job)", summary=m["text"][:150])
+
+    STOP = {"REQUIRED", "REQUIRE", "FOR", "THE", "AND", "LOCATION", "APPROVAL", "APPROVE", "APPROVED", "KINDLY", "PLEASE",
+            "ISSUE", "PO", "PURCHASE", "WORK", "WITH", "FROM", "SIR", "MD", "ALREADY", "TALK", "HE", "THERE", "SITE", "NEW",
+            "NOS", "QTY", "OK", "DONE", "PROCEED", "REPAIR", "REPAIRING"}
+
+    @classmethod
+    def _keys(cls, text):
+        """'15 HP GEARED MOTOR ... MST-14' -> {GEARED, MOTOR, MST14, 15HP}; plural S dropped."""
+        t = re.sub(r"\b([A-Z]+)[\s\-]+(\d+)\b", r"\1\2", (text or "").upper())
+        t = re.sub(r"\b(\d+)\s+(HP|KW|KVA|TON|T|MM)\b", r"\1\2", t)
+        out = set()
+        for w in re.findall(r"[A-Z0-9]+", t):
+            w = w[:-1] if len(w) > 4 and w.endswith("S") and not w[-2].isdigit() else w
+            if len(w) >= 3 and w not in cls.STOP:
+                out.add(w)
+        return out
+
+    def job_from_context(self, lvl, m):
+        """Unquoted 'Approved' from an approver: his texts of the last 30 min must point at exactly ONE open job
+        (best match >= 2 words incl. a machine/number word, next best clearly lower). Else '' -> guide 6.2 flag."""
+        ctx = " ".join(t for _, t in self.st.get("recent_txt", {}).get(lvl, []))
+        k = self._keys(ctx)
+        if len(k) < 2:
+            return ""
+        scored = []
+        for j in self.st["jobs"].values():
+            if j["status"] not in OPEN or j["status"] == "WITH_MD" and lvl != "md":
+                continue
+            hit = k & self._keys(j.get("item", ""))
+            scored.append((len(hit), any(ch.isdigit() for w in hit for ch in w), j["job"]))
+        scored.sort(reverse=True)
+        if not scored or scored[0][0] < 2 or not scored[0][1]:
+            return ""
+        if len(scored) > 1 and scored[1][0] >= scored[0][0] - 1:
+            return ""
+        return scored[0][2]
 
     def job_from_quote(self, qtext):
         """Reply quotes a bot job message whose id is not in msgmap (state lost / other container sent it):
