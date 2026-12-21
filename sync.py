@@ -735,31 +735,37 @@ class Runner:
         for j in self.router.st["jobs"].values():
             if j.get("grn") or not j.get("codes") or j.get("status") in ("REJECTED",):
                 continue
-            jd = sheet_date(j.get("date", ""))
-            hits = []
-            for code in j["codes"]:
-                for grn, d, po, vend, q, rate in self.erp.grns(code):
-                    if jd and dt.date.fromisoformat(d) < jd:
-                        continue
-                    if j.get("vendor") and not (words(vend) & words(j["vendor"])):
-                        continue
-                    hits.append((grn, d, po))
-            if not hits:
-                continue
-            grn = sorted(set(hits), key=lambda h: h[1])
-            vals = {"GRN NO": ", ".join(h[0] for h in grn), "GRN date": dt.date.fromisoformat(grn[-1][1]).strftime("%d-%b-%y"),
-                    "MATERIAL PO NO": ", ".join(sorted({h[2] for h in grn if h[2]})),
-                    "Material Received Status": "RECEIVED" if len({c for c in j["codes"]}) <= len(grn) else "PARTIAL"}
-            row_now = {h: self.rowval(j["tab"], j["row"], h) for h in vals}
-            vals = {h: v for h, v in vals.items() if not row_now.get(h)}      # never overwrite what people filled
-            if vals and not DRY:
-                self.sheet.write_row(j["tab"], j["row"], vals, mark={"color": self.cfg["highlight"]["color"],
-                                                                      "note": "AUTO from ERP (GRN)"})
-            j["grn"] = grn[-1][0]
-            log("GRN FILLED" if vals else "GRN ALREADY IN SHEET", j["job"], vals)
-            self.write_log({"name": "ERP", "unit": j["unit"]}, [{"push": "ERP", "phone": "", "sender": "ERP", "id": ""}],
-                           "GRN FROM ERP", j["tab"], j["row"], j["job"], summary=str(vals)[:200])
+            try:                               # one bad job must not stop the GRN fill of the others
+                self._fill_grn_job(j)
+            except Exception as e:
+                log("ERP GRN ERROR", j.get("job"), repr(e)[:200])
         self.router.save()
+
+    def _fill_grn_job(self, j):
+        jd = sheet_date(j.get("date", ""))
+        hits = []
+        for code in j["codes"]:
+            for grn, d, po, vend, q, rate in self.erp.grns(code):
+                if jd and dt.date.fromisoformat(d) < jd:
+                    continue
+                if j.get("vendor") and not (words(vend) & words(j["vendor"])):
+                    continue
+                hits.append((grn, d, po))
+        if not hits:
+            return
+        grn = sorted(set(hits), key=lambda h: h[1])
+        vals = {"GRN NO": ", ".join(h[0] for h in grn), "GRN date": dt.date.fromisoformat(grn[-1][1]).strftime("%d-%b-%y"),
+                "MATERIAL PO NO": ", ".join(sorted({h[2] for h in grn if h[2]})),
+                "Material Received Status": "RECEIVED" if len({c for c in j["codes"]}) <= len(grn) else "PARTIAL"}
+        row_now = {h: self.rowval(j["tab"], j["row"], h) for h in vals}
+        vals = {h: v for h, v in vals.items() if not row_now.get(h)}      # never overwrite what people filled
+        if vals and not DRY:
+            self.sheet.write_row(j["tab"], j["row"], vals, mark={"color": self.cfg["highlight"]["color"],
+                                                                  "note": "AUTO from ERP (GRN)"})
+        j["grn"] = grn[-1][0]
+        log("GRN FILLED" if vals else "GRN ALREADY IN SHEET", j["job"], vals)
+        self.write_log({"name": "ERP", "unit": j["unit"]}, [{"push": "ERP", "phone": "", "sender": "ERP", "id": ""}],
+                       "GRN FROM ERP", j["tab"], j["row"], j["job"], summary=str(vals)[:200])
 
     def last_amc(self, tab, x):
         """R8: value of the previous AMC for the same work in the last ~15 months."""

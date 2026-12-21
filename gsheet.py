@@ -1,5 +1,6 @@
 """Google Sheets read/write with secrets/token.json (refreshed automatically)."""
 import re
+import time
 
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -86,6 +87,24 @@ class Sheet:
             self._sids = {s["properties"]["title"]: s["properties"]["sheetId"] for s in meta["sheets"]}
         return self._sids[tab]
 
+    def _locks(self, tab):
+        """Protected ranges of the tab that this account may NOT edit (warning-only ones are ignored).
+        Read again every 30 min, so new protections by the sheet owner are picked up without a restart."""
+        if not hasattr(self, "_lock") or time.time() - self._lock[0] > 1800:
+            meta = self.api.get(spreadsheetId=self.id, fields="sheets(properties.title,protectedRanges("
+                                "range,unprotectedRanges,warningOnly,requestingUserCanEdit))").execute(num_retries=6)
+            self._lock = (time.time(), {s["properties"]["title"]: [
+                p for p in s.get("protectedRanges", [])
+                if not p.get("warningOnly") and not p.get("requestingUserCanEdit")] for s in meta["sheets"]})
+        return self._lock[1].get(tab, [])
+
+    def locked(self, tab, row, col):
+        """True when cell (row 1-based, col 0-based) is in a protected range this account cannot edit."""
+        inside = lambda g: (g.get("startRowIndex", 0) <= row - 1 < g.get("endRowIndex", 10 ** 9)
+                            and g.get("startColumnIndex", 0) <= col < g.get("endColumnIndex", 10 ** 9))
+        return any(inside(p["range"]) and not any(inside(u) for u in p.get("unprotectedRanges", []))
+                   for p in self._locks(tab))
+
     def write_row(self, tab, row, values, never=(), header_row=1, mark=None):
         """values = {header: value}. Only the given headers are written; formula headers are skipped.
         mark = {"color": "#RRGGBB", "note": "..."}: background on every written cell + note on the first one,
@@ -102,6 +121,9 @@ class Sheet:
                 continue
             if n not in hdr:
                 missing.append(h)
+                continue
+            if self.locked(tab, row, hdr[n]):      # protected by the sheet owner -> Sheets answers 400 for the whole batch
+                print(f"SKIP PROTECTED {tab}!{col_letter(hdr[n])}{row} ({h})", flush=True)
                 continue
             cols.append(hdr[n])
             data.append({"range": f"'{tab}'!{col_letter(hdr[n])}{row}", "values": [[v]]})
