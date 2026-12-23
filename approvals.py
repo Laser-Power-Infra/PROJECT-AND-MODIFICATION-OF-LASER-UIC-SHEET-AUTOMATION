@@ -233,6 +233,14 @@ class Router:
         if not j.get("gid") and time.time() - j.get("origin_tried", 0) > 3600:
             j["origin_tried"] = time.time()
             self.find_origin(j)
+        if not j.get("gid") and self.job_age_days(j) > 60:
+            # old hand-entered job (e.g. JOB23-01455 of 14-Apr-25 rejected "Too old" from the dashboard): its request
+            # is older than the WhatsApp history, so no group can ever be found -> sheet only, no alert, no retry
+            j.pop("post_pending", None)
+            j["announced"] = decision
+            j["sheet_only"] = True
+            self.r.log("GROUP POST SKIPPED - OLD JOB", j["job"], decision, j.get("date", ""))
+            return ""
         if not j.get("gid"):
             j["post_pending"] = [decision, by, date, text[:300]]
             if not j.get("post_alerted"):
@@ -257,6 +265,17 @@ class Router:
         else:
             j["post_pending"] = [decision, by, date, text[:300]]
         return mid
+
+    @staticmethod
+    def job_age_days(j):
+        """Days since the job's sheet DATE ('14-Apr-25'); unknown date -> 0 (treated as recent)."""
+        d = str(j.get("date") or "").strip()
+        for f in ("%d-%b-%y", "%d-%b-%Y", "%d/%m/%Y", "%d/%m/%y", "%Y-%m-%d", "%d-%m-%Y", "%d.%m.%Y"):
+            try:
+                return (dt.date.today() - dt.datetime.strptime(d, f).date()).days
+            except ValueError:
+                pass
+        return 0
 
     # ---------- dashboard buttons (core.job_action in Postgres project-and-modification) ----------
     def dashboard_actions(self):
@@ -346,6 +365,8 @@ class Router:
             return f"no WhatsApp: job already {j['status']}"
         decision = "APPROVED" if action == "APPROVED" else "REJECTED"
         self.decide(j, decision, by, note or ("approved from dashboard" if decision == "APPROVED" else "not approved"), date)
+        if j.get("sheet_only"):
+            return "sheet only (old job, no WhatsApp group)"
         return "posted in group" if j.get("announced") == decision else ("group post pending: " + ("no group found" if not j.get("gid") else "send failed, retrying"))
 
     def find_origin(self, j):
