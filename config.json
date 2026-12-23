@@ -191,6 +191,8 @@
     "resend_days": 5,
     "_note_resend": "not approved after resend_days -> full job message sent to approver_l1 again (reminder), repeated every resend_days; 0 = off",
     "awaiting_followup_hours": 24,
+    "awaiting_followup_max": 3,
+    "_note_followup_max": "AWAITING RATE: at most this many \"please share rate\" posts in the group, then one alert to office; a job already in the sheet for the same item closes the row with no post",
     "daily_summary_time": "19:00",
     "_people": "phone numbers live in secrets/people.json (not in git): approver_l1/approver_l2/md {name, number[, jid]}, alert_numbers []",
     "alerts_enabled": true,

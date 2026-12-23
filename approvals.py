@@ -10,6 +10,7 @@ import time
 
 from ai import inr
 from wa import is_phone
+from gsheet import col_letter as gsheet_col
 from common import people_from_env, read_state, write_state, SECRETS
 import json
 
@@ -166,24 +167,66 @@ class Router:
         self.st["awaiting"].append(a)
         self.save()
 
-    def rate_arrived(self, phone, words_new, job, date):
-        """R2: a request from the same requester now has a rate -> close its AWAITING row."""
+    @staticmethod
+    def stems(s):
+        """Item words cut to 5 letters, so 'ARMOUR' and 'ARMOURING' count as the same word."""
         from sync import words
+        return {w[:5] for w in words(s)}
+
+    @classmethod
+    def same_item(cls, a_item, new_item_or_words):
+        w = cls.stems(a_item)
+        n = cls.stems(new_item_or_words) if isinstance(new_item_or_words, str) else {x[:5] for x in new_item_or_words}
+        hit = len(w & n)
+        return bool(w and n) and hit >= 2 and hit / max(1, min(len(w), len(n))) >= 0.5
+
+    @staticmethod
+    def same_person(a, phone, name=""):
+        """Awaiting row's requester = this sender: same phone; rows saved without a phone (LID-only sender,
+        e.g. Sumit Patra's armouring cone of 24-Nov) are matched on the name instead."""
+        if is_phone(a.get("phone")) and is_phone(phone):
+            return a["phone"] == phone
+        an = {x for x in re.findall(r"[A-Z]{3,}", str(a.get("requester") or "").upper())}
+        nn = {x for x in re.findall(r"[A-Z]{3,}", str(name or "").upper())}
+        joined = re.sub(r"[^A-Z]", "", str(name or "").upper())          # push name 'sumitpatra12486'
+        return not (an and nn) or bool(an & nn) or any(len(x) >= 4 and x in joined for x in an)
+
+    def close_awaiting(self, a, job, date, why=""):
+        if not self.r.dry:
+            self.r.sheet.write_row(a["tab"], a["row"], {"Status": "Entered", "Rate received on": date,
+                                                       "Job no (after entry)": job},
+                                   header_row=self.r.cfg["tabs"]["awaiting_rate_header_row"],
+                                   mark={"color": self.r.cfg["highlight"]["color"]})
+        self.r.log("AWAITING CLOSED", a["row"], job, why)
+
+    def rate_arrived(self, phone, words_new, job, date, name=""):
+        """R2: a request from the same requester now has a rate -> close its AWAITING row."""
         keep = []
         for a in self.st["awaiting"]:
-            w = words(a["item"])
-            same = (not phone or a.get("phone") == phone) and w and len(w & words_new) / max(1, min(len(w), len(words_new))) >= 0.5
-            if same:
-                if not self.r.dry:
-                    self.r.sheet.write_row(a["tab"], a["row"], {"Status": "Entered", "Rate received on": date,
-                                                               "Job no (after entry)": job},
-                                           header_row=self.r.cfg["tabs"]["awaiting_rate_header_row"],
-                                           mark={"color": self.r.cfg["highlight"]["color"]})
-                self.r.log("AWAITING CLOSED", a["row"], job)
+            if self.same_person(a, phone, name) and self.same_item(a["item"], words_new):
+                self.close_awaiting(a, job, date)
             else:
                 keep.append(a)
         self.st["awaiting"] = keep
         self.save()
+
+    def job_made_since(self, a):
+        """JOB NO of a project-sheet row entered on/after the awaiting request for the same item (job made from a
+        later message / by hand, so rate_arrived never closed the awaiting row) -> (job, date) or None."""
+        unit = (self.r.cfg["groups"].get(a.get("gid")) or {}).get("unit")
+        tab = ((self.r.cfg["tabs"].get(unit) or {}) if unit else {}).get("project")
+        if not tab:
+            return None
+        hdr = self.r.sheet.headers(tab)
+        end = self.r.sheet.next_row(tab, "DATE")
+        rows = self.r.sheet.get(f"'{tab}'!A{max(2, end - 200)}:{gsheet_col(max(hdr.values()))}{end}")
+        since = self.job_age_days({"date": a.get("date")}) + 1
+        g = lambda r, h: str(r[hdr[h]]).strip() if h in hdr and hdr[h] < len(r) else ""
+        for r in reversed(rows):
+            job, d = g(r, "JOB NO"), g(r, "DATE")
+            if job and self.job_age_days({"date": d}) <= since and self.same_item(a["item"], g(r, "WORK DESCRIPTION (SHORT)")):
+                return job, d
+        return None
 
     def auto_approve(self, j, reason):
         """R8: AMC <=5% / pollution -> approved without approver, Job No posted, MD informed."""
@@ -683,8 +726,19 @@ class Router:
                 val = lambda h: row[hdr[h]] if h in hdr and hdr[h] < len(row) else ""
                 if not str(val("STATUS")).lower().startswith("awaiting") or val("JOB NO (AFTER ENTRY)"):
                     continue                                   # someone handled it -> stop following up
-            except Exception:
+                made = self.job_made_since(a)                  # job already made for this item -> close, no message
+                if made:
+                    self.close_awaiting(a, made[0], made[1], "job found in sheet")
+                    continue
+            except Exception as e:
+                self.r.log("FOLLOW-UP CHECK FAILED", a.get("row", ""), repr(e)[:120])
                 keep.append(a)
+                continue
+            limit = self.cfg.get("awaiting_followup_max", 3)
+            if a.get("count", 0) >= limit:                     # no daily spam in the group: office checks it by hand
+                self.r.log("FOLLOW-UP STOPPED", a.get("row", ""), (a.get("item") or "")[:60])
+                self.alert(f"No rate after {limit} reminders in the group - please check by hand (AWAITING RATE row "
+                           f"{a.get('row')}): {a.get('requester', '')} - {a.get('item', '')[:100]}")
                 continue
             need = "rate / quotation" + (" and site photo + drawing" if a.get("civil") else "")
             ph = a.get("phone") if is_phone(a.get("phone")) else ""

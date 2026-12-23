@@ -1095,7 +1095,7 @@ class Runner:
                        tab, row, job, value, x["summary"], "; ".join(flags + ([check] if check else [])))
 
         # ---- approval routing (sends only when routing.enabled) ----
-        self.router.rate_arrived(b[0]["phone"], mine, job, b[0]["date"])                             # R2
+        self.router.rate_arrived(b[0]["phone"], mine, job, b[0]["date"], x.get("name") or b[0]["push"])                             # R2
         if not job:
             return
         if store_issue:                                                                                # no approval needed
